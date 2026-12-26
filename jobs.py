@@ -85,7 +85,18 @@ def fetch(url):
         # Pin the connection to the checked address, including on redirects.
         ip = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
         addr = ipaddress.ip_address(ip)
-        if (
+        trusted = {
+            x.strip().lower()
+            for x in os.getenv("MOLT_FAKEIP_HOSTS", "").split(",")
+            if x.strip()
+        }
+        fakeip = (
+            secure
+            and port == 443
+            and host in trusted
+            and addr in ipaddress.ip_network("198.18.0.0/15")
+        )
+        if not fakeip and (
             not addr.is_global
             or addr.is_multicast
             or addr.is_reserved

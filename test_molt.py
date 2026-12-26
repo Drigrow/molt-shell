@@ -58,6 +58,23 @@ class App(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jobs.fetch(url)
 
+    def test_fake_ip_requires_exact_https_host(self):
+        fake = [(None, None, None, None, ("198.18.0.100", 443))]
+        with (
+            patch("socket.getaddrinfo", return_value=fake),
+            patch.dict(os.environ, dict(MOLT_FAKEIP_HOSTS="example.org")),
+            patch("socket.create_connection", side_effect=TimeoutError),
+        ):
+            for url in (
+                "http://example.org",
+                "https://other.example.org",
+                "https://example.org:80",
+            ):
+                with self.assertRaises(ValueError):
+                    jobs.fetch(url)
+            with self.assertRaises(TimeoutError):
+                jobs.fetch("https://example.org")
+
     def test_model(self):
         actions = [
             dict(op="theme", set=dict(x=90, width=400)),

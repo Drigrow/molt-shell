@@ -112,3 +112,7 @@ node --check app.js
 ```
 
 测试使用临时数据库和模拟模型，不调用付费 API，不修改系统计划任务。server.py 负责路由和调度，agent.py 负责解析与校验，jobs.py 负责来源和脚本，store.py 管理快照。静态文件直接由服务进程加载，无构建步骤。
+
+### 代理的 Fake-IP 模式
+
+如果 DNS 把公网域名解析到 198.18.0.0/15，默认抓取会拒绝该地址。仅当本机使用可信 Fake-IP 代理时，在 .env 中设置例如 `MOLT_FAKEIP_HOSTS='example.org,www.example.org'` 并重启。只允许列出的精确域名走该网段，要求 HTTPS 443 和有效证书，重定向逐跳检查。普通 VPS 保持为空。
