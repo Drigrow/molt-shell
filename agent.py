@@ -264,6 +264,22 @@ def apply(state, actions):
             raise ValueError("未知字段")
         if (
             op == "job"
+            and set(a) == {"op", "id", "active"}
+            and a["active"] is False
+        ):
+            # Pausing must work even after the service or script was removed.
+            existing.update(
+                active=False, status="暂停", generation=secrets.token_hex(6)
+            )
+            continue
+        if op == "job" and any(
+            k in a and a[k] != existing.get(k)
+            for k in ("source", "kind", "instruction")
+        ):
+            # Changes to timing alone must never make old material look new.
+            existing.update(last=0, digest="")
+        if (
+            op == "job"
             and a.get("id")
             and (
                 a.get("autoPublish", existing.get("autoPublish"))
@@ -305,9 +321,7 @@ def apply(state, actions):
         elif j["kind"] != "search" or not os.getenv("MOLT_SEARCH"):
             raise ValueError("未配置搜索服务或该脚本不在允许列表")
         j.update(
-            last=0,
             status="等待" if j["active"] else "暂停",
-            digest="",
             generation=secrets.token_hex(6),
         )
     return s, confirm

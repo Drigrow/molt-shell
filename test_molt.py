@@ -190,6 +190,60 @@ class App(unittest.TestCase):
         store.recover("1")
         self.assertFalse(self.state()["jobs"][0]["active"])
 
+    def test_rescheduling_preserves_edits_and_last_run(self):
+        agent.ask("监测 版本 https://example.org 5")
+        with patch.object(server, "execute", return_value=("same", "原文")) as run:
+            server.tick()
+            last = self.state()["jobs"][0]["last"]
+            agent.ask("改稿 版本|勘误")
+            agent.ask("公开 版本")
+            agent.ask("改周期 版本|60")
+            agent.ask("暂停 版本")
+            agent.ask("恢复 版本")
+            server.tick()
+            run.assert_called_once()
+            with patch.object(server, "time") as clock:
+                clock.time.return_value = last + 3600
+                server.tick()
+            self.assertEqual(run.call_count, 2)
+        post = self.state()["posts"][0]
+        self.assertEqual(post["body"], "勘误")
+        self.assertTrue(post["published"])
+
+    def test_change_of_source_refreshes_even_if_body_matches(self):
+        agent.ask("监测 版本 https://example.org 5")
+        with patch.object(server, "execute", return_value=("same", "原文")) as run:
+            server.tick()
+            agent.ask("改稿 版本|勘误")
+            job = self.state()["jobs"][0]
+            edit = dict(op="job", id=job["id"], source="https://example.com/news")
+            plan = dict(reply="ok", actions=[edit])
+            with patch.object(agent, "plan", return_value=plan):
+                agent.ask("换来源")
+            server.tick()
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(self.state()["posts"][0]["body"], "原文")
+
+    def test_script_reschedule_does_not_run_twice_in_the_same_minute(self):
+        with (
+            patch.dict(jobs.SCRIPTS, dict(demo=["/usr/bin/true"])),
+            patch.object(server, "execute", return_value=("", "")) as run,
+            patch.object(server, "time") as clock,
+        ):
+            clock.time.return_value = 1800000000
+            answer = agent.ask("脚本 汇总|demo|* * * * *")
+            agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
+            server.tick()
+            answer = agent.ask("改周期 汇总|*/1 * * * *")
+            agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
+            server.tick()
+            run.assert_called_once()
+        # Even if the alias is no longer available, an owner can stop a job.
+        agent.ask("暂停 汇总")
+        self.assertFalse(self.state()["jobs"][0]["active"])
+        with self.assertRaises(ValueError):
+            agent.ask("恢复 汇总")
+
     def test_web(self):
         http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=http.serve_forever, daemon=True).start()
