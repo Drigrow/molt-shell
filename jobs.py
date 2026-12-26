@@ -1,0 +1,123 @@
+"""Single-worker scheduler helpers. No shell or credentials in model input."""
+import datetime
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import subprocess
+from html.parser import HTMLParser
+from urllib.parse import urlsplit, urljoin, urlencode
+
+SCRIPTS = json.loads(os.getenv("PULSE_SCRIPTS", "{}"))
+
+
+def cron(expr, now=None):
+    now = now or datetime.datetime.now()
+    fields = expr.split()
+    if len(fields) != 5:
+        raise ValueError("Cron 需要五个字段")
+    matches = []
+    for field, val, lo, hi in zip(fields, [now.minute, now.hour, now.day, now.month,
+                                           now.isoweekday() % 7], [0,0,1,1,0], [59,23,31,12,7]):
+        values = set()
+        for part in field.split(','):
+            span, _, step = part.partition('/')
+            step = int(step or '1')
+            if span == '*':
+                a, b = lo, hi
+            else:
+                start, _, end = span.partition('-')
+                a, b = int(start), int(end or start)
+            if not lo <= a <= b <= hi or step <= 0:
+                raise ValueError("Cron 范围错误")
+            values.update(range(a, b + 1, step))
+        matches.append(val in values or (hi == 7 and val == 0 and 7 in values))
+    minute, hour, day, month, week = matches
+    date = day and week if '*' in (fields[2], fields[4]) else day or week
+    return minute and hour and month and date
+
+
+def target(url):
+    u = urlsplit(url)
+    if u.scheme not in ('https', 'http') or not u.hostname or u.username is not None or u.port not in (None,80,443):
+        raise ValueError("只接受 HTTP(S) 公开地址，端口 80/443")
+    return u
+
+
+class Text(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hidden = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script','style','noscript'):
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        if tag in ('script','style','noscript'):
+            self.hidden = max(0, self.hidden - 1)
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def fetch(url):
+    for _ in range(4):
+        u = target(url)
+        host = u.hostname.encode('idna').decode()
+        secure = u.scheme == 'https'
+        port = u.port or (443 if secure else 80)
+        # Pin the connection to the checked address, including on redirects.
+        ip = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][4][0]
+        addr = ipaddress.ip_address(ip)
+        if not addr.is_global or addr.is_multicast or addr.is_reserved or getattr(addr,'ipv4_mapped',None):
+            raise ValueError("拒绝访问内部地址")
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            conn.sock = socket.create_connection((ip, port), timeout=10)
+            if secure:
+                conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=host)
+            conn.request("GET", (u.path or '/') + ('?' + u.query if u.query else ''),
+                         headers={"User-Agent":"Pulse/0.1", "Host":u.netloc.encode('idna').decode()})
+            r = conn.getresponse()
+            if r.status in (301,302,303,307,308):
+                url = urljoin(url,r.getheader('Location',''))
+                continue
+            if r.status != 200:
+                raise ValueError("HTTP %s" % r.status)
+            raw = r.read(524288).decode(r.headers.get_content_charset() or 'utf8','replace')
+            if 'html' in r.headers.get_content_type() or 'xml' in r.headers.get_content_type():
+                parser = Text()
+                parser.feed(raw)
+                raw = ' '.join(parser.parts)
+            return ' '.join(raw.split())
+        finally:
+            conn.close()
+    raise ValueError("重定向过多")
+
+
+def execute(job):
+    kind, source = job['kind'], job['source']
+    if kind == 'script':
+        argv = SCRIPTS[source]
+        if not isinstance(argv,list) or not os.path.isabs(argv[0]):
+            raise ValueError("脚本需配置绝对路径")
+        subprocess.run(argv, env={'PATH':'/usr/bin:/bin'}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True)
+        return '', ''
+    if kind == 'search':
+        endpoint = os.getenv('PULSE_SEARCH')
+        if not endpoint:
+            raise ValueError("缺少 PULSE_SEARCH")
+        results = json.loads(fetch(endpoint + '?' + urlencode(dict(q=source,format='json'))))
+        body = '\n'.join(f"{x['title']} — {x['url']}" for x in results['results'][:6])
+    else:
+        body = fetch(source)
+    if not body:
+        raise ValueError("没有可读结果")
+    return hashlib.sha256(body.encode()).hexdigest(), body[:1800]
