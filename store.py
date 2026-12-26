@@ -7,9 +7,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-DB = Path(os.getenv('PULSE_DB', Path(__file__).with_name('data') / 'pulse.sqlite'))
+DB = Path(os.getenv('MOLT_DB', Path(__file__).with_name('data') / 'molt.sqlite'))
 LOCK = threading.RLock()
-DEFAULT = dict(name='Pulse', bg='#f5f5ef', ink='#202921', accent='#206548', panel='#ffffff',
+DEFAULT = dict(name='molt', bg='#f5f5ef', ink='#202921', accent='#206548', panel='#ffffff',
                layout='grid', columns=2, radius=16, size=16, gap=18, font='sans',
                x=50, y=97, width=680, hint='告诉我，想改什么？', bar='#192d25', text='#ffffff',
                barRadius=24, barSize=16)

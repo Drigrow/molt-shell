@@ -11,7 +11,7 @@ import subprocess
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urljoin, urlencode
 
-SCRIPTS = json.loads(os.getenv("PULSE_SCRIPTS", "{}"))
+SCRIPTS = json.loads(os.getenv("MOLT_SCRIPTS", "{}"))
 
 
 def cron(expr, now=None):
@@ -83,7 +83,7 @@ def fetch(url):
             if secure:
                 conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=host)
             conn.request("GET", (u.path or '/') + ('?' + u.query if u.query else ''),
-                         headers={"User-Agent":"Pulse/0.1", "Host":u.netloc.encode('idna').decode()})
+                         headers={"User-Agent":"molt/0.1", "Host":u.netloc.encode('idna').decode()})
             r = conn.getresponse()
             if r.status in (301,302,303,307,308):
                 url = urljoin(url,r.getheader('Location',''))
@@ -111,9 +111,9 @@ def execute(job):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True)
         return '', ''
     if kind == 'search':
-        endpoint = os.getenv('PULSE_SEARCH')
+        endpoint = os.getenv('MOLT_SEARCH')
         if not endpoint:
-            raise ValueError("缺少 PULSE_SEARCH")
+            raise ValueError("缺少 MOLT_SEARCH")
         results = json.loads(fetch(endpoint + '?' + urlencode(dict(q=source,format='json'))))
         body = '\n'.join(f"{x['title']} — {x['url']}" for x in results['results'][:6])
     else:

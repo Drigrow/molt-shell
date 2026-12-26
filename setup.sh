@@ -9,11 +9,11 @@ from pathlib import Path
 import secrets
 with open('.env','x') as f:
     for line in Path('.env.example').read_text().splitlines():
-        if line in ('PULSE_PASSWORD=', 'PULSE_RESCUE='):
+        if line in ('MOLT_PASSWORD=', 'MOLT_RESCUE='):
             line+=secrets.token_urlsafe(24)
         print(line,file=f)
 PY
   echo '已生成 .env，两个密码请在本机查看。'
 fi
 chmod 600 .env
-echo '启动 ./run.sh | 默认 http://127.0.0.1:8787/ | 救援 /rescue'
+echo '启动 ./run.sh | 默认 http://127.0.0.1:8787/ | 救援 /shell'

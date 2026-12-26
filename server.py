@@ -78,8 +78,8 @@ def rescue():
     with connection() as db:
         rows=db.execute('SELECT id,stamp,reason FROM history ORDER BY id DESC').fetchall()
     page="""<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    <title>Pulse Rescue</title><h1>Pulse / 救援</h1><p>恢复界面保留内容和任务。回滚整个快照会暂停所有任务。</p>
-    <form method=post action=/rescue><input type=hidden name=nonce value="%s">
+    <title>molt Rescue</title><h1>molt / 救援</h1><p>恢复界面保留内容和任务。回滚整个快照会暂停所有任务。</p>
+    <form method=post action=/shell><input type=hidden name=nonce value="%s">
     <button name=action value=reset>恢复默认界面</button>
     <button name=action value=pause>暂停全部任务</button>
     <p><a href="/">返回主站</a></p><hr>""" % NONCE
@@ -102,14 +102,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def auth(self):
-        rescue_path=self.path=='/rescue'
-        user='rescue' if rescue_path else 'admin'
-        password=os.environ['PULSE_RESCUE' if rescue_path else 'PULSE_PASSWORD']
+        rescue_path=self.path=='/shell'
+        user='shell' if rescue_path else 'admin'
+        password=os.environ['MOLT_RESCUE' if rescue_path else 'MOLT_PASSWORD']
         expected=b'Basic '+base64.b64encode((user+':'+password).encode())
         if secrets.compare_digest(self.headers.get('Authorization','').encode(),expected):
             return True
         self.send_response(401)
-        self.send_header('WWW-Authenticate',f'Basic realm="Pulse {user}"')
+        self.send_header('WWW-Authenticate',f'Basic realm="molt {user}"')
         self.end_headers()
         return False
 
@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         public=self.path=='/feed'
         if not public and not self.auth():
             return
-        if self.path=='/rescue':
+        if self.path=='/shell':
             return self.send(rescue())
         if self.path=='/':
             return self.send((ROOT/'index.html').read_bytes())
@@ -133,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
                 s['jobs']=[]
                 s['theme']={k:v for k,v in s['theme'].items() if k not in ('hint','x','y','width','text','bar','barRadius','barSize')}
             else:
-                s['mode']='模型' if os.getenv('PULSE_API') else '本地'
+                s['mode']='模型' if os.getenv('MOLT_API') else '本地'
             return self.send(json.dumps(dict(s,rev=rev)),'application/json')
         self.send_error(404)
 
@@ -145,16 +145,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=20000:
                 return self.send_error(413)
             raw=self.rfile.read(length).decode()
-            if self.path=='/rescue':
+            if self.path=='/shell':
                 form=parse_qs(raw)
                 if form.get('nonce')!=[NONCE]:
                     return self.send_error(403)
                 recover(form['action'][0])
                 self.send_response(303)
-                self.send_header('Location','/rescue')
+                self.send_header('Location','/shell')
                 self.end_headers()
                 return
-            if self.path!='/ask' or self.headers.get('X-Pulse')!='1':
+            if self.path!='/ask' or self.headers.get('X-molt')!='1':
                 return self.send_error(403)
             reply=ask(json.loads(raw)['command'])
         except Exception as e:
@@ -167,9 +167,9 @@ if __name__=='__main__':
     if '--tick' in sys.argv:
         tick()
         sys.exit()
-    if not all(len(os.getenv(k,''))>=16 for k in ('PULSE_PASSWORD','PULSE_RESCUE')) or os.environ['PULSE_PASSWORD']==os.environ['PULSE_RESCUE']:
+    if not all(len(os.getenv(k,''))>=16 for k in ('MOLT_PASSWORD','MOLT_RESCUE')) or os.environ['MOLT_PASSWORD']==os.environ['MOLT_RESCUE']:
         sys.exit('请运行 ./setup.sh，设置两个不同的强密码')
-    http=ThreadingHTTPServer((os.getenv('PULSE_HOST','127.0.0.1'),int(os.getenv('PULSE_PORT','8787'))),Handler)
-    if os.getenv('PULSE_EXTERNAL_CRON')!='1':
+    http=ThreadingHTTPServer((os.getenv('MOLT_HOST','127.0.0.1'),int(os.getenv('MOLT_PORT','8787'))),Handler)
+    if os.getenv('MOLT_EXTERNAL_CRON')!='1':
         threading.Thread(target=worker,daemon=True).start()
     http.serve_forever()
