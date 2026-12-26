@@ -1,0 +1,175 @@
+import base64
+import html
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from store import connection, read, save, recover
+from jobs import execute, cron
+from agent import ask
+
+ROOT=Path(__file__).parent
+NONCE=secrets.token_urlsafe(32)
+
+
+def tick():
+    now=int(time.time())
+    with connection() as db:
+        _,state=read(db)
+    for j in state['jobs']:
+        schedule=j['schedule']
+        if not j['active']:
+            continue
+        if isinstance(schedule,int):
+            if now-j['last']<schedule*60:
+                continue
+        elif j['last']//60==now//60 or not cron(schedule):
+            continue
+        with connection() as db:
+            _,s=read(db)
+            if j not in s['jobs']:
+                continue
+            # Claim a run before doing IO.
+            j['last']=now
+            s['jobs'][s['jobs'].index(next(x for x in s['jobs'] if x['id']==j['id']))]=j
+            save(db,s,'调度')
+        try:
+            digest,body=execute(j)
+            status='正常'
+        except Exception as exc:
+            status='失败 / '+type(exc).__name__
+            digest,body='', ''
+        with connection() as db:
+            _,s=read(db)
+            if j not in s['jobs']:
+                continue
+            current=s['jobs'][s['jobs'].index(j)]
+            current['status']=status
+            if body and digest!=j['digest']:
+                old=next((p for p in s['posts'] if p.get('job')==j['id']),None)
+                if old or len(s['posts'])<100:
+                    if old:
+                        s['posts'].remove(old)
+                    s['posts'].insert(0,dict(id=old['id'] if old else secrets.token_hex(5),
+                        stamp=now,title=j['name'],body=body,job=j['id'],
+                        published=old['published'] if old else False,pinned=old['pinned'] if old else False))
+                    current['digest']=digest
+                else:
+                    current['status']='内容已满'
+            save(db,s,'调度')
+
+
+def worker():
+    while True:
+        try:
+            tick()
+        except Exception as e:
+            print('scheduler:',type(e).__name__,file=sys.stderr)
+        time.sleep(10)
+
+
+def rescue():
+    with connection() as db:
+        rows=db.execute('SELECT id,stamp,reason FROM history ORDER BY id DESC').fetchall()
+    page="""<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+    <title>Pulse Rescue</title><h1>Pulse / 救援</h1><p>恢复界面保留内容和任务。回滚整个快照会暂停所有任务。</p>
+    <form method=post action=/rescue><input type=hidden name=nonce value="%s">
+    <button name=action value=reset>恢复默认界面</button>
+    <button name=action value=pause>暂停全部任务</button>
+    <p><a href="/">返回主站</a></p><hr>""" % NONCE
+    for i,stamp,reason in rows:
+        page+=f'<p><button name=action value="{i}">回滚 #{i}</button> {time.strftime("%F %T",time.localtime(stamp))} {html.escape(reason)}</p>'
+    return page+'</form></html>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self,data,kind='text/html; charset=utf-8',code=200):
+        if isinstance(data,str):
+            data=data.encode()
+        self.send_response(code)
+        self.send_header('Content-Type',kind)
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def auth(self):
+        rescue_path=self.path=='/rescue'
+        user='rescue' if rescue_path else 'admin'
+        password=os.environ['PULSE_RESCUE' if rescue_path else 'PULSE_PASSWORD']
+        expected=b'Basic '+base64.b64encode((user+':'+password).encode())
+        if secrets.compare_digest(self.headers.get('Authorization','').encode(),expected):
+            return True
+        self.send_response(401)
+        self.send_header('WWW-Authenticate',f'Basic realm="Pulse {user}"')
+        self.end_headers()
+        return False
+
+    def do_GET(self):
+        if self.path in ('/app.js','/style.css','/board'):
+            file,kind={'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css'),
+                       '/board':('index.html','text/html')}[self.path]
+            return self.send((ROOT/file).read_bytes(),kind+'; charset=utf-8')
+        public=self.path=='/feed'
+        if not public and not self.auth():
+            return
+        if self.path=='/rescue':
+            return self.send(rescue())
+        if self.path=='/':
+            return self.send((ROOT/'index.html').read_bytes())
+        if self.path in ('/state','/feed'):
+            with connection() as db:
+                rev,s=read(db)
+            if public:
+                s['posts']=[p for p in s['posts'] if p['published']]
+                s['jobs']=[]
+                s['theme']={k:v for k,v in s['theme'].items() if k not in ('hint','x','y','width','text','bar','barRadius','barSize')}
+            else:
+                s['mode']='模型' if os.getenv('PULSE_API') else '本地'
+            return self.send(json.dumps(dict(s,rev=rev)),'application/json')
+        self.send_error(404)
+
+    def do_POST(self):
+        if not self.auth():
+            return
+        try:
+            length=int(self.headers.get('Content-Length',0))
+            if not 0<length<=20000:
+                return self.send_error(413)
+            raw=self.rfile.read(length).decode()
+            if self.path=='/rescue':
+                form=parse_qs(raw)
+                if form.get('nonce')!=[NONCE]:
+                    return self.send_error(403)
+                recover(form['action'][0])
+                self.send_response(303)
+                self.send_header('Location','/rescue')
+                self.end_headers()
+                return
+            if self.path!='/ask' or self.headers.get('X-Pulse')!='1':
+                return self.send_error(403)
+            reply=ask(json.loads(raw)['command'])
+        except Exception as e:
+            reply='未完成 · '+(str(e)[:100] if type(e)==ValueError else type(e).__name__)
+        self.send(json.dumps(dict(reply=reply)),'application/json')
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    if '--tick' in sys.argv:
+        tick()
+        sys.exit()
+    if not all(len(os.getenv(k,''))>=16 for k in ('PULSE_PASSWORD','PULSE_RESCUE')) or os.environ['PULSE_PASSWORD']==os.environ['PULSE_RESCUE']:
+        sys.exit('请运行 ./setup.sh，设置两个不同的强密码')
+    http=ThreadingHTTPServer((os.getenv('PULSE_HOST','127.0.0.1'),int(os.getenv('PULSE_PORT','8787'))),Handler)
+    if os.getenv('PULSE_EXTERNAL_CRON')!='1':
+        threading.Thread(target=worker,daemon=True).start()
+    http.serve_forever()
