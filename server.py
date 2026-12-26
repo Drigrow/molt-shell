@@ -12,8 +12,8 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from agent import ask, summarize
-from jobs import cron, execute
-from store import connection, read, recover, save
+from jobs import SCRIPT_WARNING, cron, execute
+from store import SnapshotExpired, connection, read, recover, save
 
 ROOT = Path(__file__).parent
 NONCE = secrets.token_urlsafe(32)
@@ -100,7 +100,7 @@ def worker():
         time.sleep(10)
 
 
-def rescue():
+def rescue(message=""):
     with connection() as db:
         rows = db.execute(
             "SELECT id,stamp,reason FROM history ORDER BY id DESC"
@@ -108,11 +108,18 @@ def rescue():
     page = (
         """<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
     <title>molt Rescue</title><h1>molt / 救援</h1><p>恢复界面保留内容和任务。回滚整个快照会暂停所有任务。</p>
-    <form method=post ><input type=hidden name=nonce value="%s">
+    %s<form method=post><input type=hidden name=nonce value="%s">
     <button name=action value=reset>恢复默认界面</button>
     <button name=action value=pause>暂停全部任务</button>
     <p><a href="/">返回主站</a></p><hr>"""
-        % NONCE
+        % (
+            "".join(
+                f'<p role="alert">{html.escape(note)}</p>'
+                for note in (SCRIPT_WARNING, message)
+                if note
+            ),
+            NONCE,
+        )
     )
     for i, stamp, reason in rows:
         page += f'<p><button name=action value="{i}">回滚 #{i}</button> {time.strftime("%F %T", time.localtime(stamp))} {html.escape(reason)}</p>'
@@ -197,25 +204,38 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(json.dumps(dict(s, rev=rev)), "application/json")
         self.send_error(404)
 
+    def submit_rescue(self, raw):
+        try:
+            form = parse_qs(raw.decode(), keep_blank_values=True)
+            if form.get("nonce") != [NONCE]:
+                return self.send(rescue("表单已失效，请重试。"), code=403)
+            actions = form.get("action", [])
+            if len(actions) != 1:
+                raise ValueError
+            recover(actions[0])
+        except SnapshotExpired as exc:
+            return self.send(rescue(str(exc)), code=409)
+        except ValueError:
+            return self.send(rescue("救援请求无效，请重新选择。"), code=400)
+        self.send_response(303)
+        self.send_header("Location", self.path.split("?", 1)[0])
+        self.end_headers()
+
     def do_POST(self):
         if not self.auth():
             return
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 20000:
-                return self.send_error(413)
-            raw = self.rfile.read(length).decode()
-            if self.recovery_path():
-                form = parse_qs(raw)
-                if form.get("nonce") != [NONCE]:
-                    return self.send_error(403)
-                recover(form["action"][0])
-                self.send_response(303)
-                self.send_header("Location", self.path.split("?", 1)[0])
-                self.end_headers()
-                return
-            if self.path != "/ask" or self.headers.get("X-molt") != "1":
-                return self.send_error(403)
+        except ValueError:
+            return self.send_error(400)
+        if not 0 < length <= 20000:
+            return self.send_error(413)
+        raw = self.rfile.read(length)
+        if self.recovery_path():
+            return self.submit_rescue(raw)
+        if self.path != "/ask" or self.headers.get("X-molt") != "1":
+            return self.send_error(403)
+        try:
             reply = ask(json.loads(raw)["command"])
         except Exception as e:
             reply = "未完成 · " + (

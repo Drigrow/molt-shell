@@ -3,6 +3,8 @@ import datetime
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -22,6 +24,8 @@ class App(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         for change in [
+            patch.dict(agent.pending, clear=True),
+            patch.dict(jobs.SCRIPTS, clear=True),
             patch.object(store, "DB", Path(temp.name) / "test.sqlite"),
             patch.dict(
                 os.environ,
@@ -313,15 +317,14 @@ class App(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent.ask("恢复 汇总")
 
-    def test_web(self):
+    def start_web(self):
         http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
-        threading.Thread(target=http.serve_forever, daemon=True).start()
+        threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(http.server_close)
         self.addCleanup(http.shutdown)
 
-        def request(path, user="", data=None):
-            client = HTTPConnection(*http.server_address)
-            headers = {}
+        def request(path, user="", data=None, **headers):
+            client = HTTPConnection(*http.server_address, timeout=5)
             if user:
                 creds = user + ":" + ("a" if user == "admin" else "b") * 20
                 headers["Authorization"] = (
@@ -333,6 +336,10 @@ class App(unittest.TestCase):
             client.close()
             return resp.status, body
 
+        return request
+
+    def test_web(self):
+        request = self.start_web()
         agent.ask("草稿 隐私|秘密")
         agent.ask("发布 公开|hello")
         agent.ask("输入框右上角")
@@ -354,3 +361,83 @@ class App(unittest.TestCase):
             )
         self.assertEqual(self.state()["theme"], store.DEFAULT)
         self.assertEqual(len(self.state()["posts"]), 2)
+
+    def test_rescue_handles_stale_and_invalid_snapshots_in_html(self):
+        request = self.start_web()
+        agent.ask("监测 版本 https://example.org 1")
+        with store.connection() as db:
+            store.save(db, store.read(db)[1], "调度")
+            stale, state = store.read(db)
+        _, page = request("/shell", "shell")
+        nonce = re.search('name=nonce value="([^"]+)"', page)[1]
+        self.assertIn(f"回滚 #{stale}", page)
+        with store.connection() as db:
+            store.save(db, state, "调度")
+            current = store.read(db)[0]
+        for action, expected in [
+            (str(stale), 409),
+            ("0", 400),
+            ("-1", 400),
+            ("9" * 60, 400),
+            ("", 400),
+            ("pause&action=reset", 400),
+        ]:
+            with self.subTest(action=action):
+                data = f"nonce={nonce}&action={action}"
+                code, page = request("/rescue", "shell", data)
+                self.assertEqual(code, expected)
+                self.assertIn(f"回滚 #{current}", page)
+                self.assertNotIn("<script", page)
+        with store.connection() as db:
+            self.assertEqual(store.read(db), (current, state))
+
+    def test_rescue_without_frontend_or_model(self):
+        request = self.start_web()
+        agent.ask("监测 版本 https://example.org 1")
+        agent.ask("深色 三列")
+        agent.ask("发布 稿件|正文")
+        with (
+            patch.object(server, "ROOT", store.DB.parent),
+            patch.dict(os.environ, MOLT_API="unavailable"),
+            patch.object(agent, "complete", side_effect=AssertionError) as api,
+        ):
+            def submit(url, action):
+                code, page = request(url, "shell")
+                self.assertEqual(code, 200)
+                nonce = re.search('name=nonce value="([^"]+)"', page)[1]
+                data = urlencode(dict(action=action, nonce=nonce))
+                self.assertEqual(request(url, "admin", data)[0], 401)
+                self.assertEqual(request(url, "shell", data)[0], 303)
+
+            submit("/rescue/", "reset")
+            self.assertEqual(self.state()["theme"], store.DEFAULT)
+            self.assertTrue(self.state()["jobs"][0]["active"])
+            submit("/shell", "pause")
+            self.assertFalse(self.state()["jobs"][0]["active"])
+            self.assertEqual(self.state()["posts"][0]["body"], "正文")
+            submit("/recovery?from=test", "2")
+            self.assertFalse(self.state()["jobs"][0]["active"])
+            self.assertFalse(self.state()["posts"])
+            self.assertEqual(self.state()["theme"]["columns"], 3)
+            api.assert_not_called()
+
+    def test_bad_script_config_still_allows_recovery(self):
+        for config in ('{"secret":', '[]', '{"demo":[]}', '{"demo":["relative"]}'):
+            with self.subTest(config=config):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        "import jobs, server\nassert jobs.SCRIPTS == {}\n"
+                        "print(server.rescue())",
+                    ],
+                    env=dict(os.environ, MOLT_DB=str(store.DB), MOLT_SCRIPTS=config),
+                    cwd=Path(__file__).resolve().parent,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("MOLT_SCRIPTS", result.stdout)
+                self.assertNotIn("secret", result.stdout + result.stderr)

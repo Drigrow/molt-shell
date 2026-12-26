@@ -10,10 +10,35 @@ import re
 import socket
 import ssl
 import subprocess
+import sys
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urljoin, urlsplit
 
-SCRIPTS = json.loads(os.getenv("MOLT_SCRIPTS", "{}"))
+
+def load_scripts(raw):
+    scripts = json.loads(raw)
+    if not isinstance(scripts, dict):
+        raise ValueError
+    for name, argv in scripts.items():
+        if (
+            not name.strip()
+            or not isinstance(argv, list)
+            or not argv
+            or not all(isinstance(arg, str) and "\0" not in arg for arg in argv)
+            or not os.path.isabs(argv[0])
+        ):
+            raise ValueError
+    return scripts
+
+
+SCRIPT_WARNING = ""
+try:
+    SCRIPTS = load_scripts(os.getenv("MOLT_SCRIPTS", "{}"))
+except (ValueError, RecursionError):
+    # Bad configuration must not take the independent rescue page offline.
+    SCRIPTS = {}
+    SCRIPT_WARNING = "MOLT_SCRIPTS 配置无效，本地脚本已停用。请修正配置并重启。"
+    print(SCRIPT_WARNING, file=sys.stderr)
 
 
 def cron(expr, now=None):

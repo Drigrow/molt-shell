@@ -49,18 +49,22 @@ def connection():
             db.close()
 
 
+class SnapshotExpired(ValueError):
+    pass
+
+
 def read(db, version=None):
     row = (
         db.execute("SELECT id,body FROM history WHERE id=?", (version,)).fetchone()
-        if version
+        if version is not None
         else db.execute(
             "SELECT id,body FROM history ORDER BY id DESC LIMIT 1"
         ).fetchone()
     )
     if row:
         return row[0], json.loads(row[1])
-    if version:
-        raise ValueError("快照已过期")
+    if version is not None:
+        raise SnapshotExpired("快照已过期，请从最新列表选择")
     return 0, copy.deepcopy(EMPTY)
 
 
@@ -79,17 +83,27 @@ def save(db, state, reason):
     )
 
 
+def pause_all(state):
+    for job in state["jobs"]:
+        job.update(active=False, status="暂停")
+
+
 def recover(action):
     with connection() as db:
         if action == "reset":
             _, s = read(db)
             s["theme"] = DEFAULT.copy()
-        elif action == "pause":
-            _, s = read(db)
-            for j in s["jobs"]:
-                j["active"] = False
         else:
-            _, s = read(db, int(action))
-            for j in s["jobs"]:
-                j["active"] = False
+            version = None
+            if action != "pause":
+                if not (
+                    1 <= len(action) <= 19
+                    and action.isascii()
+                    and action.isdecimal()
+                    and 0 < int(action) <= 2**63 - 1
+                ):
+                    raise ValueError("无效的快照编号")
+                version = int(action)
+            _, s = read(db, version)
+            pause_all(s)
         save(db, s, "救援 / " + action)
