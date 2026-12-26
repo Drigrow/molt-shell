@@ -135,8 +135,9 @@ def local(c, state):
     ]:
         if label in c:
             patch.update(x=xy[0], y=xy[1])
+            break
     for label, key in [("宽", "width"), ("圆角", "barRadius"), ("字号", "barSize")]:
-        m = re.search(label + r"\D{0,5}(\d+)", c)
+        m = re.search(label + r"[^\d-]{0,5}(-?\d+)", c)
         if m:
             patch[key] = int(m[1])
     if "深色" in c or "暗色" in c:

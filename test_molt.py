@@ -109,6 +109,21 @@ class App(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jobs.fetch(url)
 
+    def test_local_composer_position(self):
+        for label, coords in [
+            ("顶部居中", (50, 0)),
+            ("底部居中", (50, 100)),
+            ("居中", (50, 50)),
+            ("右上角", (100, 0)),
+        ]:
+            with self.subTest(label=label):
+                agent.ask("输入框移到" + label + "，宽 420")
+                theme = self.state()["theme"]
+                self.assertEqual((theme["x"], theme["y"]), coords)
+                self.assertEqual(theme["width"], 420)
+        with self.assertRaises(ValueError):
+            agent.ask("输入框宽度 -420")
+
     def test_fake_ip_requires_exact_https_host(self):
         fake = [(None, None, None, None, ("198.18.0.100", 443))]
         with (
@@ -361,6 +376,28 @@ class App(unittest.TestCase):
             )
         self.assertEqual(self.state()["theme"], store.DEFAULT)
         self.assertEqual(len(self.state()["posts"]), 2)
+
+    def test_public_links_with_query_keep_private_data_private(self):
+        request = self.start_web()
+        agent.ask("监测 示例 https://example.org 1")
+        with patch.object(server, "execute", return_value=("abc", "正文")):
+            server.tick()
+        agent.ask("公开 示例")
+        agent.ask("草稿 私有|秘密")
+        public = ("/board?utm_source=demo", "/board/", "/app.js?v=2", "/style.css?v=1")
+        for url in public:
+            self.assertEqual(request(url)[0], 200)
+        for url in ("/?from=bookmark", "/state?rev=1", "/board/private"):
+            self.assertEqual(request(url)[0], 401)
+        self.assertEqual(request("/?from=bookmark", "admin")[0], 200)
+        status, body = request("/feed?format=json")
+        self.assertEqual(status, 200)
+        feed = json.loads(body)
+        self.assertEqual([p["title"] for p in feed["posts"]], ["示例"])
+        self.assertNotIn("job", feed["posts"][0])
+        self.assertNotIn("hint", feed["theme"])
+        self.assertFalse(feed["jobs"])
+        self.assertNotIn("example.org", body)
 
     def test_rescue_handles_stale_and_invalid_snapshots_in_html(self):
         request = self.start_web()

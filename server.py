@@ -164,25 +164,31 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
-        if self.path in ("/app.js", "/style.css", "/board"):
+        path = self.path.partition("?")[0]
+        if path == "/board/":
+            path = "/board"
+        if path in ("/app.js", "/style.css", "/board"):
             file, kind = {
                 "/app.js": ("app.js", "text/javascript"),
                 "/style.css": ("style.css", "text/css"),
                 "/board": ("index.html", "text/html"),
-            }[self.path]
+            }[path]
             return self.send((ROOT / file).read_bytes(), kind + "; charset=utf-8")
-        public = self.path == "/feed"
+        public = path == "/feed"
         if not public and not self.auth():
             return
         if self.recovery_path():
             return self.send(rescue())
-        if self.path == "/":
+        if path == "/":
             return self.send((ROOT / "index.html").read_bytes())
-        if self.path in ("/state", "/feed"):
+        if path in ("/state", "/feed"):
             with connection() as db:
                 rev, s = read(db)
             if public:
-                s["posts"] = [p for p in s["posts"] if p["published"]]
+                fields = ("id", "title", "body", "stamp", "published", "pinned")
+                s["posts"] = [
+                    {k: p[k] for k in fields} for p in s["posts"] if p["published"]
+                ]
                 s["jobs"] = []
                 s["theme"] = {
                     k: v
