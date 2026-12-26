@@ -93,13 +93,26 @@ function render(s) {
       add(card, "p", body);
     }
   }
+  // Only show a targeting reference where a name could be ambiguous.
+  const counts = new Map();
+  if (admin) {
+    for (const item of [...s.posts, ...s.jobs]) {
+      const name = item.title ?? item.name;
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  }
+  function ref(name, id) {
+    return counts.get(name) > 1 ? "  #" + id : "";
+  }
   for (const p of s.posts.sort((a, b) => Number(b.pinned) - Number(a.pinned))) {
     const card = add(posts, "article", "");
     const meta = add(card, "div", "", "meta");
     add(
       meta,
       "span",
-      (p.pinned ? "置顶 · " : "") + (p.published ? "公开" : "草稿"),
+      (p.pinned ? "置顶 · " : "") +
+        (p.published ? "公开" : "草稿") +
+        ref(p.title, p.id),
     );
     add(meta, "time", new Date(p.stamp * 1000).toLocaleString("zh-CN"));
     add(card, "h2", p.title);
@@ -108,7 +121,7 @@ function render(s) {
   if (s.jobs.length) add(tasks, "h2", "本地任务");
   for (const j of s.jobs) {
     const row = add(tasks, "div", "", "job");
-    add(row, "b", j.name);
+    add(row, "b", j.name + ref(j.name, j.id));
     add(
       row,
       "small",

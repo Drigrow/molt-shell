@@ -35,6 +35,10 @@ class App(unittest.TestCase):
         with store.connection() as db:
             return store.read(db)[1]
 
+    def confirm(self, answer):
+        self.assertIn("确认 ", answer)
+        agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
+
     def test_cron(self):
         monday = datetime.datetime(2026, 12, 28, 8, 30)
         self.assertTrue(jobs.cron("*/15 7-9 * 12 1,3", monday))
@@ -58,8 +62,7 @@ class App(unittest.TestCase):
 
     def test_tick_claims_the_minute_it_matched(self):
         # A slow first job crosses a minute boundary before we check the next.
-        agent.ask("监测 第二 https://example.org 1")
-        agent.ask("改周期 第二|1 8 * * *")
+        agent.ask("监测 第二 https://example.org 1 8 * * *")
         agent.ask("监测 第一 https://example.org 1")
         start = int(datetime.datetime(2026, 12, 27, 8, 0, 59).timestamp())
         with (
@@ -172,6 +175,72 @@ class App(unittest.TestCase):
         self.assertTrue(self.state()["posts"])
         agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
         self.assertFalse(self.state()["posts"])
+
+    def test_delete_task_keeps_the_article_and_detaches_it(self):
+        agent.ask("监测 日报 https://example.org 30")
+        with patch.object(server, "execute", return_value=("abc", "正文")):
+            server.tick()
+        with self.assertRaisesRegex(ValueError, "同名"):
+            agent.ask("删除 日报")
+        answer = agent.ask("删除任务 日报")
+        self.assertIn("保留", answer)
+        self.assertTrue(self.state()["jobs"])
+        self.confirm(answer)
+        state = self.state()
+        self.assertFalse(state["jobs"])
+        self.assertNotIn("job", state["posts"][0])
+        self.assertEqual(state["posts"][0]["body"], "正文")
+
+    def test_same_names_can_be_targeted_by_id(self):
+        agent.ask("草稿 日报|第一篇")
+        agent.ask("草稿 日报|第二篇")
+        with self.assertRaisesRegex(ValueError, "同名"):
+            agent.ask("删除内容 日报")
+        ref = "#" + self.state()["posts"][1]["id"]
+        agent.ask("置顶 " + ref)
+        self.assertTrue(self.state()["posts"][1]["pinned"])
+        agent.ask("取消置顶 " + ref)
+        self.assertFalse(self.state()["posts"][1]["pinned"])
+        with self.assertRaises(ValueError):
+            agent.ask("删除任务 " + ref)
+        answer = agent.ask("删除内容 " + ref)
+        self.assertIn(ref, answer)
+        self.confirm(answer)
+        self.assertEqual([p["body"] for p in self.state()["posts"]], ["第二篇"])
+
+    def test_delete_post_while_refreshing_stops_auto_publish(self):
+        create = dict(
+            op="job",
+            name="日报",
+            source="https://example.org",
+            schedule=1,
+            autoPublish=True,
+        )
+        plan = dict(reply="ok", actions=[create])
+        with patch.object(agent, "plan", return_value=plan):
+            answer = agent.ask("自动发布日报")
+        self.confirm(answer)
+        with patch.object(server, "execute", return_value=("one", "第一版")):
+            server.tick()
+        self.assertTrue(self.state()["posts"][0]["published"])
+
+        def delete_while_running(job):
+            answer = agent.ask("删除内容 日报")
+            self.assertIn("关闭自动公开", answer)
+            self.confirm(answer)
+            return "two", "迟到的结果"
+
+        last = self.state()["jobs"][0]["last"]
+        with patch.object(server, "time") as clock:
+            clock.time.return_value = last + 60
+            with patch.object(server, "execute", side_effect=delete_while_running):
+                server.tick()
+            self.assertFalse(self.state()["posts"])
+            self.assertFalse(self.state()["jobs"][0]["autoPublish"])
+            clock.time.return_value += 60
+            with patch.object(server, "execute", return_value=("two", "第二版")):
+                server.tick()
+        self.assertFalse(self.state()["posts"][0]["published"])
 
     def test_scheduler(self):
         agent.ask("监测 测试 https://example.org 1")

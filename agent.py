@@ -17,6 +17,7 @@ PROMPT = """你是 molt 站点管理员，中文回答。输出唯一 JSON 对�
 {"op":"post","title":"标题","body":"正文","published":true,"pinned":false}
 {"op":"job","name":"任务名","kind":"fetch","source":"https://example.org","schedule":30,"active":true}
 {"op":"delete","id":"已有ID"}
+同名任务和内容按类型和 id 区分，删除目标不明确时先询问。删除任务保留已有内容，删除内容保留任务但关闭其自动公开。
 post/job 带 id 则仅更新指定字段，否则创建。job.kind 为 fetch 网页、search 搜索词、script 本地脚本别名。
 schedule 为1到1440整数分钟或五段cron字符串，服务器本地时区。暂停用active=false。自动发布用autoPublish=true，否则默认为草稿。可选 instruction 字符串用于网页或搜索结果变化后的摘要或筛选要求，留空展示原文。不能添加任意命令。
 theme 字段见当前值，颜色用#rrggbb。x y 是输入框在可移动空间的位置百分比0到100，左上0,0，底部居中50,100。
@@ -75,25 +76,34 @@ def plan(command, state):
 
 def local(c, state):
     head, _, rest = c.partition(" ")
-    if head in ("暂停", "恢复", "删除", "置顶", "下架", "公开", "改稿", "改周期"):
-        name, _, value = rest.partition("|")
-        matches = [
-            x
-            for x in state["posts"] + state["jobs"]
-            if x.get("title", x.get("name")) == name
-        ]
-        if head in ("暂停", "恢复", "改周期"):
-            matches = [x for x in matches if "schedule" in x]
-        elif head != "删除":
-            matches = [x for x in matches if "title" in x]
-        if len(matches) != 1:
-            raise ValueError("名称不存在或重复")
+    job_ops = ("暂停", "恢复", "改周期", "删除任务")
+    post_ops = ("置顶", "取消置顶", "下架", "公开", "改稿", "删除内容")
+    if head in job_ops + post_ops + ("删除",):
+        if head in ("改稿", "改周期"):
+            name, sep, value = rest.partition("|")
+            if not sep:
+                raise ValueError(f"用法：{head} 名称|新值")
+        else:
+            name = rest
+        name = name.strip()
+        items = []
+        if head not in job_ops:
+            items.extend(state["posts"])
+        if head not in post_ops:
+            items.extend(state["jobs"])
+        matches = [x for x in items if "#" + x["id"] == name]
+        if not matches:
+            matches = [x for x in items if x.get("title", x.get("name")) == name]
+        if not matches:
+            raise ValueError("未找到对应名称或编号")
+        if len(matches) > 1:
+            raise ValueError("存在同名记录，请用页面上的 #编号 指定，或区分「删除任务」和「删除内容」")
         item = matches[0]
         action = dict(id=item["id"], op="post" if "title" in item else "job")
-        if head == "删除":
+        if head.startswith("删除"):
             action["op"] = "delete"
-        elif head == "置顶":
-            action.update(pinned=True)
+        elif head in ("置顶", "取消置顶"):
+            action.update(pinned=head == "置顶")
         elif head == "改稿":
             action.update(body=value)
         elif head == "改周期":
@@ -148,8 +158,14 @@ def local(c, state):
         title, _, body = c[3:].partition("|")
         action = dict(op="post", title=title, body=body, published=c.startswith("发布"))
     elif c.startswith("监测 "):
-        _, name, url, mins = c.split()
-        action = dict(op="job", kind="fetch", name=name, source=url, schedule=int(mins))
+        _, name, url, schedule = c.split(maxsplit=3)
+        action = dict(
+            op="job",
+            kind="fetch",
+            name=name,
+            source=url,
+            schedule=int(schedule) if schedule.isdigit() else schedule,
+        )
     elif patch:
         action = dict(op="theme", set=patch)
     else:
@@ -202,6 +218,16 @@ def theme(t, patch):
         t[k] = v
 
 
+def edit_linked_post(state, post, unpublish):
+    """Make in-flight results stale without moving the next scheduled run."""
+    for task in state["jobs"]:
+        if task["id"] == post.get("job"):
+            task["generation"] = secrets.token_hex(6)
+            if unpublish:
+                task["autoPublish"] = False
+            return task
+
+
 def apply(state, actions):
     if not isinstance(actions, list) or len(actions) > 12:
         raise ValueError("单次最多 12 个动作")
@@ -221,8 +247,18 @@ def apply(state, actions):
         if "id" in a and not existing:
             raise ValueError("未找到指定记录")
         if op == "delete" and existing:
-            confirm.append("删除 " + (existing.get("title") or existing.get("name")))
-            s["posts" if "title" in existing else "jobs"].remove(existing)
+            if "title" in existing:
+                check = f"删除内容「{existing['title']}」#{existing['id']}"
+                if edit_linked_post(s, existing, True):
+                    check += "，保留任务并关闭自动公开"
+                s["posts"].remove(existing)
+            else:
+                check = f"删除任务「{existing['name']}」#{existing['id']}，保留已有内容"
+                for post in s["posts"]:
+                    if post.get("job") == existing["id"]:
+                        del post["job"]
+                s["jobs"].remove(existing)
+            confirm.append(check)
             continue
         if op not in ("job", "post"):
             raise ValueError("未知动作")
@@ -295,10 +331,8 @@ def apply(state, actions):
             if key in j and type(j[key]) != bool:
                 raise ValueError("开关格式错误")
         if op == "post":
-            if j.get("job") and "published" in a and not j["published"]:
-                for task in s["jobs"]:
-                    if task["id"] == j["job"]:
-                        task["autoPublish"] = False
+            if j.get("job") and {"body", "title", "published"}.intersection(a):
+                edit_linked_post(s, j, a.get("published") is False)
             if not string(j["title"], 120).strip():
                 raise ValueError("标题不能为空")
             string(j["body"], 8000)
