@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -161,6 +162,98 @@ class App(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent.apply(self.state(), actions)
         self.assertEqual(len(self.state()["posts"]), 1)
+
+    def test_model_http_round_trip_and_atomic_rejection(self):
+        request = self.start_web()
+        agent.ask("草稿 私有|这段正文不应发给模型")
+        calls = []
+        plan = dict(
+            reply="完成",
+            actions=[
+                dict(op="theme", set=dict(y=0, columns=3, name="晨报")),
+                dict(op="post", title="今天", body="晴", published=True),
+                dict(
+                    op="job",
+                    name="天气",
+                    source="https://example.org",
+                    schedule="15 8 * * 1-5",
+                ),
+            ],
+        )
+
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers["Content-Length"])
+                payload = json.loads(self.rfile.read(length))
+                calls.append((self.path, payload))
+                content = "```json\n" + json.dumps(plan) + "\n```"
+                result = dict(choices=[dict(message=dict(content=content))])
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(result).encode())
+
+        def command():
+            code, body = request(
+                "/ask",
+                "admin",
+                json.dumps({"command": "调整首页并安排日报"}),
+                **{"X-Molt": "1", "Content-Type": "application/json"},
+            )
+            self.assertEqual(code, 200)
+            return json.loads(body)["reply"]
+
+        model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=model.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+        with patch.dict(
+            os.environ,
+            MOLT_API=f"http://127.0.0.1:{model.server_port}/v1",
+            MOLT_MODEL="test",
+            MOLT_KEY="",
+            no_proxy="127.0.0.1",
+        ):
+            self.assertEqual(command(), "完成")
+            path, payload = calls[0]
+            self.assertEqual(path, "/v1/chat/completions")
+            context = json.loads(payload["messages"][1]["content"])["context"]
+            self.assertNotIn("body", context["posts"][0])
+            state = json.loads(request("/state", "admin")[1])
+            self.assertEqual(state["theme"]["y"], 0)
+            self.assertEqual(state["jobs"][0]["schedule"], "15 8 * * 1-5")
+            feed = json.loads(request("/feed")[1])
+            self.assertEqual(feed["theme"]["name"], "晨报")
+            self.assertEqual([p["body"] for p in feed["posts"]], ["晴"])
+            # Invalid later actions must not commit earlier changes or claim success.
+            plan["actions"] = [
+                dict(op="post", title="意外发布", published=True),
+                dict(op="theme", set=dict(y=50), unknown=True),
+            ]
+            self.assertIn("未完成", command())
+            plan["actions"] = None
+            self.assertIn("未完成", command())
+            self.assertEqual(json.loads(request("/state", "admin")[1]), state)
+
+    def test_stale_confirmation_cannot_reapply_after_rescue(self):
+        agent.ask("草稿 日报|原文")
+        answer = agent.ask("删除 日报")
+        store.recover("reset")
+        with self.assertRaisesRegex(ValueError, "已过期"):
+            self.confirm(answer)
+        self.assertEqual(self.state()["posts"][0]["body"], "原文")
+
+    def test_slow_model_cannot_overwrite_a_rescue(self):
+        agent.ask("监测 报告 https://example.org 1")
+
+        def slow_plan(command, state):
+            store.recover("pause")
+            return dict(reply="完成", actions=[dict(op="theme", set=dict(x=1))])
+
+        with patch.object(agent, "plan", side_effect=slow_plan):
+            with self.assertRaisesRegex(ValueError, "数据已更新"):
+                agent.ask("调整布局")
+        self.assertEqual(self.state()["theme"], store.DEFAULT)
+        self.assertFalse(self.state()["jobs"][0]["active"])
 
     def test_script_confirmation(self):
         action = dict(

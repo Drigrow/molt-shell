@@ -205,7 +205,7 @@ def theme(t, patch):
         if k in limits:
             number(v, *limits[k])
         elif k in ("bg", "ink", "panel", "bar", "text", "accent"):
-            if not re.fullmatch("#[a-fA-F0-9]{6}", v):
+            if not isinstance(v, str) or not re.fullmatch("#[a-fA-F0-9]{6}", v):
                 raise ValueError("无效颜色")
         elif k in ("hint", "name"):
             string(v, 64)
@@ -235,13 +235,21 @@ def apply(state, actions):
     s = copy.deepcopy(state)
     confirm = []
     for a in actions:
+        if not isinstance(a, dict) or not isinstance(a.get("op"), str):
+            raise ValueError("动作格式错误")
         op = a["op"]
         if op == "theme":
+            if set(a) != {"op", "set"} or not isinstance(a["set"], dict):
+                raise ValueError("界面动作只接受 set 对象")
             theme(s["theme"], a["set"])
             continue
         if op == "reset":
+            if set(a) != {"op"}:
+                raise ValueError("重置界面无需额外字段")
             s["theme"] = DEFAULT.copy()
             continue
+        if op == "delete" and set(a) != {"op", "id"}:
+            raise ValueError("删除动作只接受 id")
         existing = next(
             (x for x in s["posts"] + s["jobs"] if x["id"] == a.get("id")), None
         )
@@ -397,7 +405,9 @@ def ask(c):
             save(db, new, "Agent")
             return "已确认并执行"
     result = plan(c, state)
-    reply = string(result["reply"], 1500)
+    if not isinstance(result, dict) or not isinstance(result.get("actions"), list):
+        raise ValueError("缺少有效的动作列表")
+    reply = string(result.get("reply"), 1500)
     if not result["actions"]:
         return reply
     new, checks = apply(state, result["actions"])
