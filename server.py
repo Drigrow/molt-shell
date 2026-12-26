@@ -1,4 +1,5 @@
 import base64
+import datetime
 import html
 import json
 import os
@@ -19,24 +20,37 @@ NONCE = secrets.token_urlsafe(32)
 
 
 def tick():
-    now = int(time.time())
     with connection() as db:
         _, state = read(db)
     for j in state["jobs"]:
         schedule = j["schedule"]
         if not j["active"]:
             continue
+        # A previous fetch/script may have taken us into the next minute.
+        now = int(time.time())
+        invalid = False
         if isinstance(schedule, int):
             if now - j["last"] < schedule * 60:
                 continue
-        elif j["last"] // 60 == now // 60 or not cron(schedule):
+        elif j["last"] // 60 == now // 60:
             continue
+        else:
+            try:
+                if not cron(schedule, datetime.datetime.fromtimestamp(now)):
+                    continue
+            except ValueError:
+                # An older snapshot can contain a malformed expression.
+                invalid = True
         with connection() as db:
             _, s = read(db)
             if j not in s["jobs"]:
                 continue
             # Claim a run before doing IO.
             index = s["jobs"].index(j)
+            if invalid:
+                s["jobs"][index].update(active=False, status="Cron 无效，已暂停")
+                save(db, s, "调度")
+                continue
             j["last"] = now
             s["jobs"][index] = j
             save(db, s, "调度")

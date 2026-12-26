@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -29,19 +30,27 @@ def cron(expr, now=None):
     ):
         values = set()
         for part in field.split(","):
-            span, _, step = part.partition("/")
-            step = int(step or "1")
+            match = re.fullmatch(r"(\*|[0-9]+(?:-[0-9]+)?)(?:/([0-9]+))?", part)
+            if not match:
+                raise ValueError("Cron 格式错误")
+            span, stride = match.groups()
+            step = int(stride or "1")
             if span == "*":
                 a, b = lo, hi
+            elif "-" in span:
+                a, b = map(int, span.split("-"))
+            elif stride:
+                raise ValueError("Cron 步长需要星号或范围")
             else:
-                start, _, end = span.partition("-")
-                a, b = int(start), int(end or start)
+                a = b = int(span)
             if not lo <= a <= b <= hi or step <= 0:
                 raise ValueError("Cron 范围错误")
             values.update(range(a, b + 1, step))
         matches.append(val in values or (hi == 7 and val == 0 and 7 in values))
     minute, hour, day, month, week = matches
-    date = day and week if "*" in (fields[2], fields[4]) else day or week
+    # A leading wildcard counts even with a step, as in */2.
+    wildcard = fields[2].startswith("*") or fields[4].startswith("*")
+    date = day and week if wildcard else day or week
     return minute and hour and month and date
 
 

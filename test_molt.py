@@ -42,6 +42,50 @@ class App(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs.cron("60 * * * *")
 
+    def test_cron_calendar_and_syntax(self):
+        sunday = datetime.datetime(2026, 12, 27, 8)
+        monday = sunday + datetime.timedelta(days=1)
+        for spec in ("0 8 * * 7", "0 8 * * 0", "0 8 27 * 1", "0 8 */2 * 0"):
+            with self.subTest(spec=spec):
+                self.assertTrue(jobs.cron(spec, sunday))
+        self.assertTrue(jobs.cron("0 8 27 * 1", monday))
+        self.assertFalse(jobs.cron("0 8 */1 * 1", sunday))
+        self.assertFalse(jobs.cron("0 8 28 * */1", sunday))
+        self.assertFalse(jobs.cron("0 8 */2 * 1", monday))
+        for field in ("*/", "5-", "5-/2", "1/5", "*/0", "1,,2", "+1", "0-60"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                jobs.cron(field + " * * * *", monday)
+
+    def test_tick_claims_the_minute_it_matched(self):
+        # A slow first job crosses a minute boundary before we check the next.
+        agent.ask("监测 第二 https://example.org 1")
+        agent.ask("改周期 第二|1 8 * * *")
+        agent.ask("监测 第一 https://example.org 1")
+        start = int(datetime.datetime(2026, 12, 27, 8, 0, 59).timestamp())
+        with (
+            patch.object(server, "time") as clock,
+            patch.object(server, "execute", return_value=("hash", "text")) as run,
+        ):
+            clock.time.side_effect = [start, start + 2, start + 3, start + 3]
+            server.tick()
+            server.tick()
+        names = [a.args[0]["name"] for a in run.call_args_list]
+        self.assertEqual(names, ["第一", "第二"])
+        self.assertEqual(self.state()["jobs"][1]["last"], start + 2)
+
+    def test_invalid_legacy_cron_does_not_block_other_jobs(self):
+        agent.ask("监测 正常 https://example.org 1")
+        agent.ask("监测 旧任务 https://example.org 1")
+        with store.connection() as db:
+            state = store.read(db)[1]
+            state["jobs"][0]["schedule"] = "*/ * * * *"
+            store.save(db, state, "Agent")
+        with patch.object(server, "execute", return_value=("hash", "ok")) as run:
+            server.tick()
+        run.assert_called_once()
+        self.assertFalse(self.state()["jobs"][0]["active"])
+        self.assertEqual(self.state()["posts"][0]["title"], "正常")
+
     def test_bounds(self):
         for n in [0, 1441]:
             with self.assertRaises(ValueError):

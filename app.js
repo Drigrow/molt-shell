@@ -115,7 +115,7 @@ function render(s) {
       [
         j.kind,
         typeof j.schedule === "number" ? j.schedule + " min" : j.schedule,
-        j.active ? j.status : "暂停",
+        j.active || j.status === "Cron 无效，已暂停" ? j.status : "暂停",
         j.last ? new Date(j.last * 1000).toLocaleString("zh-CN") : "",
       ].join("  /  "),
     );
