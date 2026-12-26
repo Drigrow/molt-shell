@@ -1,29 +1,50 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>molt</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/style.css">
-<header>
-  <strong><svg width="33" height="33" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true"><path d="M2 32V19Q2 6 13 5v14Q13 30 2 32M15 32V16Q15 5 26 3v17Q26 31 15 32M28 32V20Q28 10 38 9v13Q38 32 28 32"/></svg><span id="brand">molt</span></strong>
-  <aside><span id="mode"></span><span id="live">连接中</span></aside>
-</header>
-<main>
-  <section id="hero">
-    <div><small id="date"></small><h1 id="heading">信息流</h1><span id="summary"></span></div>
-    <svg id="whorl" viewBox="0 0 400 200" aria-hidden="true"></svg>
-  </section>
-  <section id="posts"></section>
-  <section id="tasks"></section>
-</main>
-<form hidden>
-  <output aria-live="polite" hidden></output>
-  <div class="line">
-    <span class="star">✳</span>
-    <input maxlength="4000" aria-label="给 molt 的指令" autocomplete="off" required>
-    <button aria-label="发送指令">↑</button>
-  </div>
-</form>
-<script src="/app.js"></script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>molt</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/style.css" />
+  <header>
+    <strong
+      ><svg
+        width="33"
+        height="33"
+        viewBox="0 0 40 40"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path
+          d="M2 32V19Q2 6 13 5v14Q13 30 2 32M15 32V16Q15 5 26 3v17Q26 31 15 32M28 32V20Q28 10 38 9v13Q38 32 28 32"
+        /></svg
+      ><span id="brand">molt</span></strong
+    >
+    <aside><span id="mode"></span><span id="live">连接中</span></aside>
+  </header>
+  <main>
+    <section id="hero">
+      <div>
+        <small id="date"></small>
+        <h1 id="heading">信息流</h1>
+        <span id="summary"></span>
+      </div>
+      <svg id="whorl" viewBox="0 0 400 200" aria-hidden="true"></svg>
+    </section>
+    <section id="posts"></section>
+    <section id="tasks"></section>
+  </main>
+  <form hidden>
+    <output aria-live="polite" hidden></output>
+    <div class="line">
+      <span class="star">✳</span>
+      <input
+        maxlength="4000"
+        aria-label="给 molt 的指令"
+        autocomplete="off"
+        required
+      />
+      <button aria-label="发送指令">↑</button>
+    </div>
+  </form>
+  <script src="/app.js"></script>
 </html>

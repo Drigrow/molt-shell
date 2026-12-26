@@ -1,12 +1,12 @@
 import base64
 import datetime
-from http.client import HTTPConnection
 import json
 import os
 import re
 import tempfile
 import threading
 import unittest
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -19,10 +19,15 @@ import store
 
 class App(unittest.TestCase):
     def setUp(self):
-        temp=tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        for change in [patch.object(store,'DB',Path(temp.name)/'test.sqlite'),
-                       patch.dict(os.environ,dict(MOLT_API='',MOLT_PASSWORD='a'*20,MOLT_RESCUE='b'*20))]:
+        for change in [
+            patch.object(store, "DB", Path(temp.name) / "test.sqlite"),
+            patch.dict(
+                os.environ,
+                dict(MOLT_API="", MOLT_PASSWORD="a" * 20, MOLT_RESCUE="b" * 20),
+            ),
+        ]:
             change.start()
             self.addCleanup(change.stop)
 
@@ -31,104 +36,137 @@ class App(unittest.TestCase):
             return store.read(db)[1]
 
     def test_cron(self):
-        monday=datetime.datetime(2026,12,28,8,30)
-        self.assertTrue(jobs.cron('*/15 7-9 * 12 1,3',monday))
-        self.assertFalse(jobs.cron('0 * * * *',monday))
+        monday = datetime.datetime(2026, 12, 28, 8, 30)
+        self.assertTrue(jobs.cron("*/15 7-9 * 12 1,3", monday))
+        self.assertFalse(jobs.cron("0 * * * *", monday))
         with self.assertRaises(ValueError):
-            jobs.cron('60 * * * *')
+            jobs.cron("60 * * * *")
 
     def test_bounds(self):
-        for n in [0,1441]:
+        for n in [0, 1441]:
             with self.assertRaises(ValueError):
-                agent.ask(f'监测 测试 https://example.org {n}')
-        for n in [1,1440]:
-            agent.ask(f'监测 测试 https://example.org {n}')
-        self.assertEqual(len(self.state()['jobs']),2)
-        for url in ['http://127.0.0.1','http://[::1]','file:///etc/passwd','http://169.254.169.254']:
+                agent.ask(f"监测 测试 https://example.org {n}")
+        for n in [1, 1440]:
+            agent.ask(f"监测 测试 https://example.org {n}")
+        self.assertEqual(len(self.state()["jobs"]), 2)
+        for url in [
+            "http://127.0.0.1",
+            "http://[::1]",
+            "file:///etc/passwd",
+            "http://169.254.169.254",
+        ]:
             with self.assertRaises(ValueError):
                 jobs.fetch(url)
 
     def test_model(self):
-        actions=[dict(op='theme',set=dict(x=90,width=400)),dict(op='post',title='测试',body='文本')]
-        with patch.dict(os.environ,dict(MOLT_API='https://example.org/v1')),patch.object(agent,'complete',return_value=json.dumps(dict(reply='完成',actions=actions))):
-            self.assertEqual(agent.ask('移动并写文章'),'完成')
-        self.assertEqual(self.state()['theme']['width'],400)
-        self.assertEqual(self.state()['posts'][0]['title'],'测试')
-        actions.append(dict(op='theme',set={'css':'bad'}))
+        actions = [
+            dict(op="theme", set=dict(x=90, width=400)),
+            dict(op="post", title="测试", body="文本"),
+        ]
+        with (
+            patch.dict(os.environ, dict(MOLT_API="https://example.org/v1")),
+            patch.object(
+                agent,
+                "complete",
+                return_value=json.dumps(dict(reply="完成", actions=actions)),
+            ),
+        ):
+            self.assertEqual(agent.ask("移动并写文章"), "完成")
+        self.assertEqual(self.state()["theme"]["width"], 400)
+        self.assertEqual(self.state()["posts"][0]["title"], "测试")
+        actions.append(dict(op="theme", set={"css": "bad"}))
         with self.assertRaises(ValueError):
-            agent.apply(self.state(),actions)
-        self.assertEqual(len(self.state()['posts']),1)
+            agent.apply(self.state(), actions)
+        self.assertEqual(len(self.state()["posts"]), 1)
 
     def test_script_confirmation(self):
-        action=dict(op='job',kind='script',name='demo',source='demo',schedule='*/5 * * * *')
+        action = dict(
+            op="job", kind="script", name="demo", source="demo", schedule="*/5 * * * *"
+        )
         with self.assertRaises(ValueError):
-            agent.apply(self.state(),[action])
-        with patch.dict(jobs.SCRIPTS,dict(demo=['/usr/bin/true'])),patch.object(agent,'plan',return_value=dict(reply='ok',actions=[action])):
-            answer=agent.ask('demo')
-            self.assertFalse(self.state()['jobs'])
-            agent.ask(re.search('确认 [0-9a-f]+',answer)[0])
-            self.assertTrue(self.state()['jobs'][0]['active'])
+            agent.apply(self.state(), [action])
+        with (
+            patch.dict(jobs.SCRIPTS, dict(demo=["/usr/bin/true"])),
+            patch.object(
+                agent, "plan", return_value=dict(reply="ok", actions=[action])
+            ),
+        ):
+            answer = agent.ask("demo")
+            self.assertFalse(self.state()["jobs"])
+            agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
+            self.assertTrue(self.state()["jobs"][0]["active"])
 
     def test_offline_management(self):
-        agent.ask('监测 文档 https://example.org 30')
-        agent.ask('暂停 文档')
-        self.assertFalse(self.state()['jobs'][0]['active'])
-        agent.ask('改周期 文档|15 8 * * *')
-        agent.ask('恢复 文档')
-        self.assertEqual(self.state()['jobs'][0]['schedule'],'15 8 * * *')
-        agent.ask('草稿 测试|旧文')
-        agent.ask('改稿 测试|新文')
-        agent.ask('公开 测试')
-        self.assertEqual(self.state()['posts'][0]['body'],'新文')
-        answer=agent.ask('删除 测试')
-        self.assertTrue(self.state()['posts'])
-        agent.ask(re.search('确认 [0-9a-f]+',answer)[0])
-        self.assertFalse(self.state()['posts'])
+        agent.ask("监测 文档 https://example.org 30")
+        agent.ask("暂停 文档")
+        self.assertFalse(self.state()["jobs"][0]["active"])
+        agent.ask("改周期 文档|15 8 * * *")
+        agent.ask("恢复 文档")
+        self.assertEqual(self.state()["jobs"][0]["schedule"], "15 8 * * *")
+        agent.ask("草稿 测试|旧文")
+        agent.ask("改稿 测试|新文")
+        agent.ask("公开 测试")
+        self.assertEqual(self.state()["posts"][0]["body"], "新文")
+        answer = agent.ask("删除 测试")
+        self.assertTrue(self.state()["posts"])
+        agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
+        self.assertFalse(self.state()["posts"])
 
     def test_scheduler(self):
-        agent.ask('监测 测试 https://example.org 1')
-        with patch.object(server,'execute',return_value=('hash','ok')) as run:
+        agent.ask("监测 测试 https://example.org 1")
+        with patch.object(server, "execute", return_value=("hash", "ok")) as run:
             server.tick()
             server.tick()
             run.assert_called_once()
-        self.assertEqual(self.state()['posts'][0]['body'],'ok')
-        self.assertFalse(self.state()['posts'][0]['published'])
+        self.assertEqual(self.state()["posts"][0]["body"], "ok")
+        self.assertFalse(self.state()["posts"][0]["published"])
         with store.connection() as db:
             for i in range(60):
-                store.save(db,store.read(db)[1],'调度')
-            self.assertEqual(db.execute('select count(*) from history').fetchone()[0],2)
-        store.recover('1')
-        self.assertFalse(self.state()['jobs'][0]['active'])
+                store.save(db, store.read(db)[1], "调度")
+            self.assertEqual(
+                db.execute("select count(*) from history").fetchone()[0], 2
+            )
+        store.recover("1")
+        self.assertFalse(self.state()["jobs"][0]["active"])
 
     def test_web(self):
-        http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler)
-        threading.Thread(target=http.serve_forever,daemon=True).start()
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=http.serve_forever, daemon=True).start()
         self.addCleanup(http.server_close)
         self.addCleanup(http.shutdown)
-        def request(path,user='',data=None):
-            client=HTTPConnection(*http.server_address)
-            headers={}
+
+        def request(path, user="", data=None):
+            client = HTTPConnection(*http.server_address)
+            headers = {}
             if user:
-                creds=user+':'+('a' if user=='admin' else 'b')*20
-                headers['Authorization']='Basic '+base64.b64encode(creds.encode()).decode()
-            client.request('POST' if data else 'GET',path,data,headers)
-            resp=client.getresponse()
-            body=resp.read().decode()
+                creds = user + ":" + ("a" if user == "admin" else "b") * 20
+                headers["Authorization"] = (
+                    "Basic " + base64.b64encode(creds.encode()).decode()
+                )
+            client.request("POST" if data else "GET", path, data, headers)
+            resp = client.getresponse()
+            body = resp.read().decode()
             client.close()
-            return resp.status,body
-        agent.ask('草稿 隐私|秘密')
-        agent.ask('发布 公开|hello')
-        agent.ask('输入框右上角')
-        self.assertEqual(request('/state')[0],401)
-        self.assertEqual(request('/shell','admin')[0],401)
-        self.assertEqual(request('/ask','admin','{}')[0],403)
-        self.assertNotIn('秘密',request('/feed')[1])
-        self.assertIn('hello',request('/feed')[1])
-        for url in ('/shell','/rescue/','/recovery?test'):
-            code,page=request(url,'shell')
-            self.assertEqual(code,200)
-            self.assertNotIn('<script',page)
-            self.assertEqual(request(url,'shell','action=reset')[0],403)
-            self.assertEqual(request(url,'shell',urlencode(dict(action='reset',nonce=server.NONCE)))[0],303)
-        self.assertEqual(self.state()['theme'],store.DEFAULT)
-        self.assertEqual(len(self.state()['posts']),2)
+            return resp.status, body
+
+        agent.ask("草稿 隐私|秘密")
+        agent.ask("发布 公开|hello")
+        agent.ask("输入框右上角")
+        self.assertEqual(request("/state")[0], 401)
+        self.assertEqual(request("/shell", "admin")[0], 401)
+        self.assertEqual(request("/ask", "admin", "{}")[0], 403)
+        self.assertNotIn("秘密", request("/feed")[1])
+        self.assertIn("hello", request("/feed")[1])
+        for url in ("/shell", "/rescue/", "/recovery?test"):
+            code, page = request(url, "shell")
+            self.assertEqual(code, 200)
+            self.assertNotIn("<script", page)
+            self.assertEqual(request(url, "shell", "action=reset")[0], 403)
+            self.assertEqual(
+                request(
+                    url, "shell", urlencode(dict(action="reset", nonce=server.NONCE))
+                )[0],
+                303,
+            )
+        self.assertEqual(self.state()["theme"], store.DEFAULT)
+        self.assertEqual(len(self.state()["posts"]), 2)
