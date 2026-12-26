@@ -69,6 +69,22 @@ class App(unittest.TestCase):
             agent.ask(re.search('确认 [0-9a-f]+',answer)[0])
             self.assertTrue(self.state()['jobs'][0]['active'])
 
+    def test_offline_management(self):
+        agent.ask('监测 文档 https://example.org 30')
+        agent.ask('暂停 文档')
+        self.assertFalse(self.state()['jobs'][0]['active'])
+        agent.ask('改周期 文档|15 8 * * *')
+        agent.ask('恢复 文档')
+        self.assertEqual(self.state()['jobs'][0]['schedule'],'15 8 * * *')
+        agent.ask('草稿 测试|旧文')
+        agent.ask('改稿 测试|新文')
+        agent.ask('公开 测试')
+        self.assertEqual(self.state()['posts'][0]['body'],'新文')
+        answer=agent.ask('删除 测试')
+        self.assertTrue(self.state()['posts'])
+        agent.ask(re.search('确认 [0-9a-f]+',answer)[0])
+        self.assertFalse(self.state()['posts'])
+
     def test_scheduler(self):
         agent.ask('监测 测试 https://example.org 1')
         with patch.object(server,'execute',return_value=('hash','ok')) as run:

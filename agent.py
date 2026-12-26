@@ -51,10 +51,40 @@ def plan(command,state):
                        posts=[{k:v for k,v in p.items() if k!='body'} for p in state['posts']])
         output = complete(PROMPT,json.dumps(dict(context=context,command=command),ensure_ascii=False))
         return json.loads(re.sub(r'^```(?:json)?\s*|\s*```$','',output.strip()))
-    return local(command)
+    return local(command,state)
 
 
-def local(c):
+def local(c,state):
+    head,_,rest=c.partition(' ')
+    if head in ('暂停','恢复','删除','置顶','下架','公开','改稿','改周期'):
+        name,_,value=rest.partition('|')
+        matches=[x for x in state['posts']+state['jobs'] if x.get('title',x.get('name'))==name]
+        if head in ('暂停','恢复','改周期'):
+            matches=[x for x in matches if 'schedule' in x]
+        elif head!='删除':
+            matches=[x for x in matches if 'title' in x]
+        if len(matches)!=1:
+            raise ValueError('名称不存在或重复')
+        item=matches[0]
+        action=dict(id=item['id'],op='post' if 'title' in item else 'job')
+        if head=='删除':
+            action['op']='delete'
+        elif head=='置顶':
+            action.update(pinned=True)
+        elif head=='改稿':
+            action.update(body=value)
+        elif head=='改周期':
+            action.update(schedule=int(value) if value.isdigit() else value)
+        elif head in ('下架','公开'):
+            action.update(published=head=='公开')
+        else:
+            action.update(active=head=='恢复')
+        return dict(reply='已应用本地指令',actions=[action])
+    if head in ('脚本','搜索'):
+        name,source,schedule=rest.split('|',2)
+        action=dict(op='job',name=name,source=source,kind='script' if head=='脚本' else 'search',
+                    schedule=int(schedule) if schedule.isdigit() else schedule)
+        return dict(reply='已创建任务',actions=[action])
     patch = {}
     for label,xy in [('右下',(100,100)),('左下',(0,100)),('左上',(0,0)),('右上',(100,0)),
                      ('顶部',(50,0)),('底部',(50,100)),('居中',(50,50))]:
@@ -157,6 +187,10 @@ def apply(state,actions):
             if key in j and type(j[key])!=bool:
                 raise ValueError('开关格式错误')
         if op=='post':
+            if j.get('job') and 'published' in a and not j['published']:
+                for task in s['jobs']:
+                    if task['id']==j['job']:
+                        task['autoPublish']=False
             if not string(j['title'],120).strip():
                 raise ValueError('标题不能为空')
             string(j['body'],8000)
