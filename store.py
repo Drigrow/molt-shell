@@ -24,6 +24,7 @@ def connection():
         try:
             with db:
                 db.execute('CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, stamp INTEGER, reason TEXT, body TEXT)')
+                db.execute('BEGIN IMMEDIATE')
                 yield db
         finally:
             db.close()
@@ -42,7 +43,10 @@ def read(db, version=None):
 def save(db,state,reason):
     db.execute('INSERT INTO history(stamp,reason,body) VALUES (?,?,?)',
                (int(time.time()),reason,json.dumps(state,ensure_ascii=False)))
-    db.execute('DELETE FROM history WHERE id <= (SELECT MAX(id)-50 FROM history)')
+    # Only retain the latest tick between two owner actions.
+    if reason == '调度':
+        db.execute("DELETE FROM history WHERE id=last_insert_rowid()-1 AND reason='调度'")
+    db.execute('DELETE FROM history WHERE id IN (SELECT id FROM history ORDER BY id DESC LIMIT -1 OFFSET 50)')
 
 
 def recover(action):

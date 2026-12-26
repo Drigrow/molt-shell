@@ -36,8 +36,9 @@ def tick():
             if j not in s['jobs']:
                 continue
             # Claim a run before doing IO.
+            index=s['jobs'].index(j)
             j['last']=now
-            s['jobs'][s['jobs'].index(next(x for x in s['jobs'] if x['id']==j['id']))]=j
+            s['jobs'][index]=j
             save(db,s,'调度')
         try:
             digest,body=execute(j)
@@ -154,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(403)
                 recover(form['action'][0])
                 self.send_response(303)
-                self.send_header('Location','/shell')
+                self.send_header('Location',self.path.split('?',1)[0])
                 self.end_headers()
                 return
             if self.path!='/ask' or self.headers.get('X-molt')!='1':
@@ -175,4 +176,7 @@ if __name__=='__main__':
     http=ThreadingHTTPServer((os.getenv('MOLT_HOST','127.0.0.1'),int(os.getenv('MOLT_PORT','8787'))),Handler)
     if os.getenv('MOLT_EXTERNAL_CRON')!='1':
         threading.Thread(target=worker,daemon=True).start()
-    http.serve_forever()
+    try:
+        http.serve_forever()
+    except KeyboardInterrupt:
+        http.server_close()
