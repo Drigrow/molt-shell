@@ -114,8 +114,9 @@ MOLT_SCRIPTS='{"report":["/opt/molt-tools/report","--daily"]}'
 
 ```sh
 python3 -B -m unittest -v
-# 可选，安装 Node 时检查前端语法
+# 可选，Node.js 18+，检查前端语法和交互
 node --check app.js
+node --test test_app.js
 ```
 
 测试使用临时数据库和模拟模型，不调用付费 API，不修改系统计划任务。server.py 负责路由和调度，agent.py 负责解析与校验，jobs.py 负责来源和脚本，store.py 管理快照。静态文件直接由服务进程加载，无构建步骤。

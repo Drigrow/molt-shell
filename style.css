@@ -7,7 +7,7 @@
 body {
   margin: 0 auto;
   max-width: 1180px;
-  padding: 0 5vw 165px;
+  padding: var(--topSpace, 0px) 5vw 165px;
   background: var(--bg, #f5f5ef);
   color: var(--ink, #202921);
   font: var(--size, 16px)/1.6 var(--font, system-ui);
@@ -112,6 +112,8 @@ p {
 .meta {
   color: var(--accent);
   opacity: 1;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 #tasks {
   margin-top: 40px;

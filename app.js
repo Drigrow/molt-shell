@@ -5,7 +5,7 @@ const form = $("form"),
   out = $("output");
 let version = -1,
   busy = false,
-  loading = false;
+  loading = null;
 const day = new Intl.DateTimeFormat("zh-CN", {
   month: "long",
   day: "numeric",
@@ -40,9 +40,9 @@ function render(s) {
   const t = s.theme,
     css = document.documentElement.style;
   document.title = $("#brand").textContent = t.name;
-  for (const key of ["bg", "ink", "accent", "panel", "text", "bar"])
+  for (const key of ["bg", "ink", "accent", "panel"])
     css.setProperty("--" + key, t[key]);
-  for (const key of ["size", "gap", "radius", "barSize", "barRadius", "width"])
+  for (const key of ["size", "gap", "radius"])
     css.setProperty("--" + key, t[key] + "px");
   css.setProperty(
     "--font",
@@ -50,7 +50,11 @@ function render(s) {
   );
   css.setProperty("--cols", t.layout === "list" ? 1 : t.columns);
   if (admin) {
+    for (const key of ["text", "bar"]) css.setProperty("--" + key, t[key]);
+    for (const key of ["barSize", "barRadius", "width"])
+      css.setProperty("--" + key, t[key] + "px");
     for (const key of ["x", "y"]) css.setProperty("--" + key, t[key] + "%");
+    css.setProperty("--topSpace", t.y === 0 ? "84px" : "0px");
     // Inset at the edges even when the agent requests 0% or 100%.
     form.style.marginLeft = (1 - t.x / 50) * 14 + "px";
     form.style.marginTop = (1 - t.y / 50) * 14 + "px";
@@ -134,22 +138,30 @@ function render(s) {
     );
   }
 }
-async function sync() {
-  if (loading) return;
-  loading = true;
+async function sync(force = false) {
+  if (loading && !force) return;
+  // A command needs a fresh read even if a pre-command poll is still pending.
+  loading?.abort();
+  const request = new AbortController();
+  loading = request;
+  const timeout = setTimeout(() => request.abort(), 10000);
   try {
-    const res = await fetch(admin ? "/state" : "/feed");
+    const res = await fetch(admin ? "/state" : "/feed", {
+      signal: request.signal,
+    });
     if (!res.ok) throw Error();
     const data = await res.json();
+    if (request !== loading) return;
     if (data.rev !== version) {
       render(data);
       version = data.rev;
     }
     $("#live").textContent = "已连接";
   } catch {
-    $("#live").textContent = "重连中";
+    if (request === loading) $("#live").textContent = "重连中";
   } finally {
-    loading = false;
+    clearTimeout(timeout);
+    if (request === loading) loading = null;
   }
 }
 function say(text) {
@@ -158,7 +170,7 @@ function say(text) {
 }
 form.onsubmit = async (e) => {
   e.preventDefault();
-  if (busy || !input.value.trim()) return;
+  if (!admin || busy || !input.value.trim()) return;
   busy = true;
   input.readOnly = true;
   say("正在处理…");
@@ -170,7 +182,7 @@ form.onsubmit = async (e) => {
     });
     const { reply } = await res.json();
     if (!reply.startsWith("未完成")) input.value = "";
-    await sync();
+    await sync(true);
     say(reply);
   } catch {
     say("连接中断，请检查结果。");
@@ -180,7 +192,9 @@ form.onsubmit = async (e) => {
     input.focus();
   }
 };
-input.oninput = () => (out.hidden = true);
+input.oninput = () => {
+  if (!out.textContent.includes("两分钟内输入「确认 ")) out.hidden = true;
+};
 document.onkeydown = (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && admin) {
     e.preventDefault();
