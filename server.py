@@ -12,7 +12,7 @@ from urllib.parse import parse_qs
 
 from store import connection, read, save, recover
 from jobs import execute, cron
-from agent import ask
+from agent import ask, summarize
 
 ROOT=Path(__file__).parent
 NONCE=secrets.token_urlsafe(32)
@@ -42,6 +42,8 @@ def tick():
             save(db,s,'调度')
         try:
             digest,body=execute(j)
+            if body and digest!=j['digest'] and j.get('instruction'):
+                body=summarize(j['instruction'],body)
             status='正常'
         except Exception as exc:
             status='失败 / '+type(exc).__name__
@@ -58,8 +60,8 @@ def tick():
                     if old:
                         s['posts'].remove(old)
                     s['posts'].insert(0,dict(id=old['id'] if old else secrets.token_hex(5),
-                        stamp=now,title=j['name'],body=body,job=j['id'],
-                        published=old['published'] if old else False,pinned=old['pinned'] if old else False))
+                        stamp=now,title=j['name'],body=body[:1800],job=j['id'],
+                        published=j.get('autoPublish',False),pinned=old['pinned'] if old else False))
                     current['digest']=digest
                 else:
                     current['status']='内容已满'

@@ -120,4 +120,4 @@ def execute(job):
         body = fetch(source)
     if not body:
         raise ValueError("没有可读结果")
-    return hashlib.sha256(body.encode()).hexdigest(), body[:1800]
+    return hashlib.sha256(body.encode()).hexdigest(), body[:10000]
