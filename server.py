@@ -79,7 +79,7 @@ def rescue():
         rows=db.execute('SELECT id,stamp,reason FROM history ORDER BY id DESC').fetchall()
     page="""<!doctype html><html lang="zh"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
     <title>molt Rescue</title><h1>molt / 救援</h1><p>恢复界面保留内容和任务。回滚整个快照会暂停所有任务。</p>
-    <form method=post action=/shell><input type=hidden name=nonce value="%s">
+    <form method=post ><input type=hidden name=nonce value="%s">
     <button name=action value=reset>恢复默认界面</button>
     <button name=action value=pause>暂停全部任务</button>
     <p><a href="/">返回主站</a></p><hr>""" % NONCE
@@ -101,8 +101,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def recovery_path(self):
+        return self.path.split('?',1)[0].rstrip('/') in ('/shell','/rescue','/recovery')
+
     def auth(self):
-        rescue_path=self.path=='/shell'
+        rescue_path=self.recovery_path()
         user='shell' if rescue_path else 'admin'
         password=os.environ['MOLT_RESCUE' if rescue_path else 'MOLT_PASSWORD']
         expected=b'Basic '+base64.b64encode((user+':'+password).encode())
@@ -121,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         public=self.path=='/feed'
         if not public and not self.auth():
             return
-        if self.path=='/shell':
+        if self.recovery_path():
             return self.send(rescue())
         if self.path=='/':
             return self.send((ROOT/'index.html').read_bytes())
@@ -145,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<length<=20000:
                 return self.send_error(413)
             raw=self.rfile.read(length).decode()
-            if self.path=='/shell':
+            if self.recovery_path():
                 form=parse_qs(raw)
                 if form.get('nonce')!=[NONCE]:
                     return self.send_error(403)
