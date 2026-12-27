@@ -85,9 +85,15 @@ MOLT_KEY='your-api-key'
 
 ## 搜索、抓取和本地 cron
 
-搜索需要配置可公开访问、支持 JSON 的 SearXNG 搜索端点，例如：
+搜索默认优先使用 [Exa](https://exa.ai/docs/admin/billing) Lite。在 `.env` 填写 `MOLT_EXA_KEY`，将支持 JSON 的公网 SearXNG 端点填入 `MOLT_SEARCH` 作为备用。只配置 SearXNG 也能继续使用。修改后重启。
+
+按每千次 4 美元估算，默认每个 UTC 自然月最多尝试 2500 次，约 10 美元。SQLite 跨任务、跨重启统计，回滚快照不会重置计数。共享账户可调低上限，设为 0 则停用 Exa。程序无法感知其他应用的消耗、价格变化或付费余额。要严格控制费用，请使用纯免费账户或在服务商侧设置密钥预算。
+
+达到上限、额度用完（402）、限流（429）、请求失败或没有结果时，同一查询会转发给 SearXNG。402 会停用 Exa 至下个 UTC 月，429 按 Retry-After 秒数冷却，默认 60 秒。没有备用服务时任务报告失败。脚本配置可选。
 
 ```sh
+MOLT_EXA_KEY='your-exa-key'
+MOLT_EXA_MONTHLY_LIMIT=2500
 MOLT_SEARCH='https://search.example.org/search'
 MOLT_SCRIPTS='{"report":["/opt/molt-tools/report","--daily"]}'
 ```

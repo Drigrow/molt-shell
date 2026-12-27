@@ -11,8 +11,11 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 from html.parser import HTMLParser
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
+
+from store import connection
 
 
 def load_scripts(raw):
@@ -174,6 +177,86 @@ def fetch(url):
     raise ValueError("重定向过多")
 
 
+def search_enabled():
+    return bool(os.getenv("MOLT_EXA_KEY", "").strip() or os.getenv("MOLT_SEARCH"))
+
+
+def reserve_exa(month, limit):
+    # One shared budget across web workers and --tick, outside rollback history.
+    with connection() as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS exa_usage (month TEXT PRIMARY KEY, "
+            "requests INTEGER NOT NULL, blocked_until REAL NOT NULL)"
+        )
+        db.execute("INSERT OR IGNORE INTO exa_usage VALUES (?, 0, 0)", (month,))
+        return db.execute(
+            "UPDATE exa_usage SET requests=requests+1 "
+            "WHERE month=? AND requests<? AND blocked_until<=?",
+            (month, limit, time.time()),
+        ).rowcount == 1
+
+
+def exa_search(query, key, month):
+    # No redirects: the API key must only go to this host.
+    conn = http.client.HTTPSConnection("api.exa.ai", timeout=10)
+    try:
+        conn.request(
+            "POST", "/search",
+            json.dumps(dict(query=query, type="lite", numResults=6)).encode(),
+            {"Content-Type": "application/json", "x-api-key": key},
+        )
+        response = conn.getresponse()
+        if response.status in (402, 429):
+            retry = response.getheader("Retry-After") or ""
+            seconds = int(retry) if retry.isdigit() and len(retry) < 10 else 60
+            # A 402 blocks this month's row. The next UTC month starts fresh.
+            until = 1e12 if response.status == 402 else time.time() + max(1, seconds)
+            with connection() as db:
+                db.execute(
+                    "UPDATE exa_usage SET blocked_until=max(blocked_until, ?) WHERE month=?",
+                    (until, month),
+                )
+        if response.status != 200:
+            raise ValueError(f"Exa HTTP {response.status}")
+        return json.loads(response.read(524288))
+    finally:
+        conn.close()
+
+
+def search_text(data):
+    lines = []
+    for item in data["results"][:6]:
+        url = item.get("url")
+        if url:
+            lines.append(f"{item.get('title') or url} — {url}")
+    if not lines:
+        raise ValueError("No search results")
+    return "\n".join(lines)
+
+
+def search(query):
+    key = os.getenv("MOLT_EXA_KEY", "").strip()
+    endpoint = os.getenv("MOLT_SEARCH")
+    if key:
+        month = time.strftime("%Y-%m", time.gmtime())
+        limit = int(os.getenv("MOLT_EXA_MONTHLY_LIMIT", "2500"))
+        if reserve_exa(month, limit):
+            try:
+                return search_text(exa_search(query, key, month))
+            except (OSError, http.client.HTTPException, ValueError, KeyError,
+                    TypeError, AttributeError):
+                if not endpoint:
+                    raise
+        elif not endpoint:
+            raise ValueError("Exa budget or rate limit reached")
+    if not endpoint:
+        raise ValueError("Configure MOLT_EXA_KEY or MOLT_SEARCH")
+    parts = target(endpoint)
+    params = urlencode(dict(q=query, format="json"))
+    url = urlunsplit(parts._replace(query="&".join(filter(None, [parts.query, params]))))
+    return search_text(json.loads(fetch(url)))
+
+
 def execute(job):
     kind, source = job["kind"], job["source"]
     if kind == "script":
@@ -191,13 +274,7 @@ def execute(job):
         )
         return "", ""
     if kind == "search":
-        endpoint = os.getenv("MOLT_SEARCH")
-        if not endpoint:
-            raise ValueError("缺少 MOLT_SEARCH")
-        results = json.loads(
-            fetch(endpoint + "?" + urlencode(dict(q=source, format="json")))
-        )
-        body = "\n".join(f"{x['title']} — {x['url']}" for x in results["results"][:6])
+        body = search(source)
     else:
         body = fetch(source)
     if not body:

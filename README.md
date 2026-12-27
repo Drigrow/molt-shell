@@ -81,9 +81,15 @@ With a model connected, describe when a job should run. The agent translates cal
 
 ## Sources and scheduled jobs
 
-For search, configure a public SearXNG endpoint with JSON output. Register local scripts as fixed argument lists. Both settings are optional.
+Search uses [Exa](https://exa.ai/docs/admin/billing) Lite first. Set `MOLT_EXA_KEY` in `.env`. For fallback, set `MOLT_SEARCH` to a public SearXNG endpoint with JSON enabled. Existing SearXNG-only setups still work. Restart after changing settings.
+
+The default cap of 2,500 attempts per UTC month estimates $10 at $4 per 1,000 Lite requests. SQLite counts attempts across jobs and restarts, independently of snapshots. Set a lower cap for shared accounts or 0 to disable Exa. This cannot track other apps, pricing changes or paid balances. Use a free-only account or a provider-side key budget to bound spending.
+
+The same query goes to SearXNG when the cap is reached, Exa runs out of credits (402), throttles requests (429), fails or returns no results. A 402 skips Exa for the rest of the UTC month. A 429 respects Retry-After in seconds (default 60). Without a fallback the job reports failure. Script registration is optional.
 
 ```sh
+MOLT_EXA_KEY='your-exa-key'
+MOLT_EXA_MONTHLY_LIMIT=2500
 MOLT_SEARCH='https://search.example.org/search'
 MOLT_SCRIPTS='{"report":["/opt/molt-tools/report","--daily"]}'
 ```

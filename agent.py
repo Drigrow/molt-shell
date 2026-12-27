@@ -7,7 +7,7 @@ import secrets
 import time
 import urllib.request
 
-from jobs import SCRIPTS, cron, target
+from jobs import SCRIPTS, cron, search_enabled, target
 from store import DEFAULT, connection, pause_all, read, save
 
 PROMPT = """你是 molt 站点管理员，中文回答。输出唯一 JSON 对象 {"reply":"简短结果","actions":[]}。
@@ -21,7 +21,7 @@ PROMPT = """你是 molt 站点管理员，中文回答。输出唯一 JSON 对�
 同名任务和内容按类型和 id 区分，删除目标不明确时先询问。删除任务保留已有内容，删除内容保留任务但关闭其自动公开。
 post/job 带 id 则仅更新指定字段，否则创建。job.kind 为 fetch 网页、search 搜索词、script 本地脚本别名。
 用户用自然语言描述时间时，直接转换成 schedule，不要求用户编写 cron。按服务器本地时间，日历规则优先用五段 cron（分 时 日 月 星期），例如每周一三五早上八点半为 "30 8 * * 1,3,5"，每月1日9点为 "0 9 1 * *"。
-固定间隔用正整数分钟，不限一天，例如每隔三天用 4320，首次在下次检查执行。不要用 */3 日期模拟连续三天间隔。明确要求秒级、一次性或无法准确表示的规则时，说明限制并返回空 actions。时间有歧义先询问。回复中说明实际时间规则和服务器时区。暂停用active=false。自动发布用autoPublish=true，否则默认为草稿。可选 instruction 字符串用于网页或搜索结果变化后的摘要或筛选要求，留空展示原文。不能添加任意命令。
+固定间隔用正整数分钟，不限一天，例如每隔三天用 4320，首次在下次检查执行。不要用 */3 日期模拟连续三天间隔。明确要求秒级、一次性或无法准确表示的规则时，说明限制并返回空 actions。时间有歧义先询问。回复中说明实际时间规则和服务器时区。暂停用active=false。自动发布用autoPublish=true，否则默认为草稿。可选 instruction 字符串用于网页或搜索结果变化后的摘要或筛选要求，留空展示原文。搜索任务只填写查询词，服务端自动选择 Exa 或 SearXNG，不要索取密钥。不能添加任意命令。
 theme 字段见当前值，颜色用#rrggbb。x y 是输入框在可移动空间的位置百分比0到100，左上0,0，底部居中50,100。
 width 260-1100，bar/text 输入框背景/文字，barRadius 0-40，barSize 13-24，hint 占位文字。
 bg/ink/accent/panel 页面背景/文字/强调/卡片。layout grid或list，columns 1-4，radius 0-40，
@@ -100,6 +100,7 @@ def plan(command, state):
             theme=state["theme"],
             jobs=state["jobs"],
             scripts=list(SCRIPTS),
+            search_available=search_enabled(),
             posts=[{k: v for k, v in p.items() if k != "body"} for p in state["posts"]],
         )
         output = complete(
@@ -402,7 +403,7 @@ def apply(state, actions):
         elif j["kind"] == "script" and j["source"] in SCRIPTS:
             if j["active"]:
                 confirm.append(tr("运行脚本 ", "Run script ") + f"{j['source']} / {j['schedule']}")
-        elif j["kind"] != "search" or not os.getenv("MOLT_SEARCH"):
+        elif j["kind"] != "search" or not search_enabled():
             raise ValueError(tr("未配置搜索服务或该脚本不在允许列表", "Configure search or check the script allowlist."))
         j.update(
             status="等待" if j["active"] else "暂停",

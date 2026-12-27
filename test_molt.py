@@ -621,3 +621,74 @@ class App(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             server.tick()
             self.assertEqual(run.call_count, 2)
+
+    def search_fixture(self):
+        changes = [
+            patch.dict(os.environ, MOLT_EXA_KEY="test-secret",
+                       MOLT_EXA_MONTHLY_LIMIT="2500",
+                       MOLT_SEARCH="https://search.example.org/search"),
+            patch.object(jobs.http.client, "HTTPSConnection"),
+            patch.object(jobs, "fetch", return_value=json.dumps(
+                {"results": [{"title": "Backup", "url": "https://example.org"}]})),
+        ]
+        for change in changes:
+            change.start()
+            self.addCleanup(change.stop)
+        conn = jobs.http.client.HTTPSConnection.return_value
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.getheader.return_value = "20"
+        response.read.return_value = b'{"results":[{"title":"Exa","url":"https://example.org"}]}'
+        return conn, response
+
+    def test_exa_budget_persists_across_rollback(self):
+        conn, _ = self.search_fixture()
+        os.environ["MOLT_EXA_MONTHLY_LIMIT"] = "1"
+        agent.ask("search News|open source|60")
+        self.assertIn("Exa", jobs.execute(self.state()["jobs"][0])[1])
+        method, path, body, headers = conn.request.call_args.args
+        self.assertEqual((method, path), ("POST", "/search"))
+        self.assertEqual(json.loads(body), dict(type="lite", query="open source", numResults=6))
+        self.assertEqual(headers["x-api-key"], "test-secret")
+        store.recover("1")
+        self.assertIn("Backup", jobs.search("open source"))
+        conn.request.assert_called_once()
+        jobs.fetch.assert_called_once_with("https://search.example.org/search?q=open+source&format=json")
+
+    def test_exa_402_and_month_rollover(self):
+        conn, response = self.search_fixture()
+        response.status = 402
+        with patch.object(jobs.time, "strftime", return_value="2026-12") as month:
+            self.assertIn("Backup", jobs.search("news"))
+            response.status = 200
+            self.assertIn("Backup", jobs.search("news"))
+            month.return_value = "2027-01"
+            self.assertIn("Exa", jobs.search("news"))
+        self.assertEqual(conn.request.call_count, 2)
+
+    def test_exa_rate_limit_recovers(self):
+        conn, response = self.search_fixture()
+        response.status = 429
+        with patch.object(jobs.time, "time", return_value=100) as clock:
+            self.assertIn("Backup", jobs.search("news"))
+            response.status = 200
+            clock.return_value = 119
+            self.assertIn("Backup", jobs.search("news"))
+            clock.return_value = 120
+            self.assertIn("Exa", jobs.search("news"))
+        self.assertEqual(conn.request.call_count, 2)
+
+    def test_search_provider_failover(self):
+        conn, response = self.search_fixture()
+        response.read.return_value = b'{"results":[]}'
+        self.assertIn("Backup", jobs.search("news"))
+        os.environ["MOLT_EXA_KEY"] = ""
+        self.assertIn("Backup", jobs.search("news"))
+        conn.request.assert_called_once()
+        os.environ.update(MOLT_EXA_KEY="test-secret", MOLT_SEARCH="")
+        agent.ask("search Docs|docs|30")
+        response.status = 402
+        with self.assertRaisesRegex(ValueError, "402"):
+            jobs.search("news")
+        with self.assertRaisesRegex(ValueError, "budget"):
+            jobs.search("news")
