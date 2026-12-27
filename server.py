@@ -296,29 +296,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.submit_rescue(raw)
         if self.path not in ("/ask", "/models") or self.headers.get("X-molt") != "1":
             return self.send_error(403)
+        if self.path == "/models":
+            try:
+                active = providers.select(json.loads(raw)["model"])
+            except providers.ModelError as exc:
+                status = 503 if isinstance(exc, providers.ConfigError) else 400
+                return self.send(json.dumps(dict(error=str(exc))), "application/json", status)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return self.send('{"error":"Model ID required"}', "application/json", 400)
+            return self.send(json.dumps(dict(active=active)), "application/json")
         error = False
         lang = self.language()
         try:
             payload = json.loads(raw)
-            if self.path == "/models":
-                try:
-                    active = providers.select(payload["model"])
-                except providers.ConfigError as exc:
-                    return self.send(json.dumps(dict(error=str(exc))), "application/json", 503)
-                except (ValueError, TypeError, KeyError):
-                    return self.send('{"error":"Model unavailable or ambiguous"}', "application/json", 400)
-                return self.send(json.dumps(dict(active=active)), "application/json")
             lang = payload.get("lang", lang)
             reply = ask(payload["command"], lang)
             WAKE.set()
+        except providers.ModelError as exc:
+            error = True
+            reply = ("Failed: " + str(exc) if lang == "en" else "未完成 · " + exc.zh)[:500]
         except Exception as e:
             error = True
-            safe = type(e) in (ValueError, providers.ConfigError)
             reply = "未完成 · " + (
-                str(e)[:100] if safe else type(e).__name__
+                str(e)[:100] if type(e) == ValueError else type(e).__name__
             )
             if lang == "en":
-                detail = str(e) if safe and str(e).isascii() else "Check the command, values and configuration."
+                detail = str(e) if type(e) == ValueError and str(e).isascii() else "Check the command, values and configuration."
                 reply = "Failed: " + detail[:120]
         self.send(json.dumps(dict(reply=reply, error=error)), "application/json")
 

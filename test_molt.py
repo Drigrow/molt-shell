@@ -767,3 +767,64 @@ class App(unittest.TestCase):
         path.rename(path.with_suffix(".bak"))
         self.assertNotIn("modelError", json.loads(request("/state", "admin")[1]))
         self.assertEqual(request("/models", "admin")[0], 200)
+
+    def test_panel_model_switch_routes_next_command_and_survives_restart(self):
+        calls = []
+
+        class Model(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                model = payload["model"]
+                text = payload["messages"][-1]["content"]
+                calls.append((self.path, model, text == "Test"))
+                if model == "offline":
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"Never echo mock-secret"}')
+                    return
+                content = "OK" if text == "Test" else json.dumps(dict(reply=model, actions=[]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(choices=[dict(message=dict(content=content))])).encode())
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        profiles = {
+            name: dict(url=f"http://127.0.0.1:{http.server_port}/{name}/v1",
+                       key="mock-secret", models=["shared", "offline", name + "-chat"])
+            for name in ("first", "second")
+        }
+        providers.save(dict(profiles=profiles, active=["first", "shared"]))
+        request = self.start_web()
+        headers = {"X-Molt": "1"}
+
+        def submit(command):
+            data = json.dumps(dict(command=command, lang="zh-CN"))
+            status, body = request("/ask", "admin", data, **headers)
+            self.assertEqual(status, 200)
+            self.assertNotIn("mock-secret", body)
+            return json.loads(body)
+
+        with patch.dict(os.environ, no_proxy="127.0.0.1", MOLT_DB=str(store.DB)):
+            for raw in ("{", "[]", '{"model":false}'):
+                self.assertEqual(request("/models", "admin", raw, **headers)[0], 400)
+            reply = submit("换成 shared 模型")
+            self.assertTrue(reply["error"])
+            self.assertIn("换成 second:shared 模型", reply["reply"])
+            self.assertEqual(calls, [])
+            self.assertFalse(submit("换成 second-chat 模型")["error"])
+            self.assertEqual(submit("现在用哪个模型")["reply"], "second-chat")
+            path = "/second/v1/chat/completions"
+            self.assertEqual(calls, [(path, "second-chat", True), (path, "second-chat", False)])
+            saved = providers.config_path().read_bytes()
+            self.assertIn("已保留原模型", submit("换成 first:offline 模型")["reply"])
+            self.assertEqual(providers.config_path().read_bytes(), saved)
+            current = subprocess.check_output(
+                [sys.executable, "-B", "-c",
+                 'import providers; print(providers.catalog()["active"]); providers.complete("sys", "next")'],
+                cwd=Path(__file__).parent, text=True,
+            )
+            self.assertEqual(current.strip(), "second:second-chat")
+            self.assertEqual(calls[-1], (path, "second-chat", False))

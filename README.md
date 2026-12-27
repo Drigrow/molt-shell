@@ -66,7 +66,7 @@ Run `./setup.sh` in a terminal and choose OpenAI, Claude, Gemini, Grok, OpenRout
 The admin command bar handles these commands locally, even if the current model is offline:
 
 - `models` shows the active model and cached IDs.
-- `switch to provider:model-id` selects a configured model. You can use just the ID or a unique part of it. If two profiles share an ID, specify the profile. Ambiguous names trigger no probe. A switch sends one short probe to the target. Failure keeps the old selection. Future requests and summaries use the new provider.
+- `switch to provider:model-id` selects a configured model. You can use just the ID or a unique part of it. If two profiles share an ID, the bar suggests qualified names without sending a probe. For example, enter `switch to work:shared` to pick `shared` from the `work` profile. A switch sends one short probe to the target. Failure keeps the old selection. Future requests and summaries use the new provider.
 - `switch to local` disables model calls. Jobs requiring summaries need a working model.
 
 Admin API: use HTTP Basic with `GET /models` to list IDs or `POST /models` with `X-Molt: 1` and JSON `{"model":"provider:model-id"}` to switch. Never send API keys through the bar. The wizard stores credentials in plaintext in `data/providers.json` (mode 0600, excluded from Git). Protect this file and back it up separately from the database. Profile changes are independent of site snapshots.

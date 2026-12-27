@@ -41,7 +41,10 @@ class Providers(unittest.TestCase):
 
     def test_discovery_follows_encoded_cursors_and_keeps_claude_headers(self):
         profile = dict(self.profile, url=providers.PRESETS["claude"])
-        first = dict(data=[None, {}, {"id": "z"}], has_more=True, last_id="z/+&")
+        first = dict(
+            data=[None, {}, {"id": "z"}, {"id": "Bearer mock-secret"}, {"id": "mock-secret"}],
+            has_more=True, last_id="z/+&",
+        )
         last = dict(data=[{"id": "z"}, {"id": "a"}, {"id": "bad\n"}], has_more=False)
         with patch.object(providers.urllib.request, "build_opener") as opener:
             receive = opener.return_value.open
@@ -88,7 +91,7 @@ class Providers(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), original)
         self.wizard(inputs + ["n"], [TimeoutError()])
         self.assertEqual(self.path.read_bytes(), original)
-        with self.assertRaisesRegex(providers.SetupError, "another endpoint"):
+        with self.assertRaisesRegex(providers.ModelError, "another endpoint"):
             self.wizard(["6", "https://other.example/v1", "demo"], [])
         self.assertEqual(self.path.read_bytes(), original)
 
@@ -100,7 +103,7 @@ class Providers(unittest.TestCase):
         original = self.path.read_bytes()
         with patch.object(providers, "chat", return_value="OK") as chat:
             for target in ("a", "alt", "demo:", "alt:e", "demo:beta", "unknown:a"):
-                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "unique"):
+                with self.subTest(target=target), self.assertRaises(providers.ModelError):
                     providers.select(target)
             chat.assert_not_called()
             self.assertEqual(self.path.read_bytes(), original)
@@ -164,3 +167,22 @@ class Providers(unittest.TestCase):
                 providers.select("demo:b")
         self.assertEqual(json.loads(self.path.read_bytes()), updated)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_failed_replace_and_transport_errors_do_not_expose_keys(self):
+        providers.save(self.config)
+        previous = self.path.read_bytes()
+        with (
+            patch.object(providers, "chat", return_value="OK"),
+            patch.object(providers.os, "replace", side_effect=PermissionError("mock-secret")),
+            self.assertRaises(providers.ConfigError) as failure,
+        ):
+            providers.select("demo:b")
+        self.assertNotIn("mock-secret", str(failure.exception))
+        self.assertEqual(self.path.read_bytes(), previous)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        with (
+            patch.object(providers, "request", side_effect=ValueError("Bearer mock-secret")),
+            self.assertRaises(providers.ModelError) as failure,
+        ):
+            providers.complete("system", "test")
+        self.assertNotIn("mock-secret", str(failure.exception))

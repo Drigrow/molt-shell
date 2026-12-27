@@ -21,13 +21,18 @@ PRESETS = {
 }
 LOCK = threading.RLock()
 CONFIG_ERROR = "Cannot load providers.json. Using local mode. Back up and repair the file."
+CONFIG_ERROR_ZH = "模型配置异常，已使用本地模式。请备份并修复 providers.json。"
 
 
-class SetupError(ValueError):
-    """A setup instruction safe to display without exposing provider responses."""
+class ModelError(ValueError):
+    """Operator guidance, never a raw provider response."""
+
+    def __init__(self, message, zh=None):
+        super().__init__(message)
+        self.zh = zh or message
 
 
-class ConfigError(SetupError):
+class ConfigError(ModelError):
     """An unreadable or changed file must not be overwritten."""
 
 
@@ -38,7 +43,12 @@ def config_path():
 def valid_url(url):
     if not isinstance(url, str) or not url.isprintable() or any(c.isspace() for c in url):
         return False
-    u = urlsplit(url)
+    try:
+        u = urlsplit(url)
+        if u.port == 0:
+            return False
+    except ValueError:
+        return False
     if not u.hostname or u.username is not None or u.query or u.fragment:
         return False
     return u.scheme == "https" or (
@@ -46,8 +56,11 @@ def valid_url(url):
     )
 
 
-def valid_id(value):
-    return isinstance(value, str) and value.isprintable() and bool(value) and value == value.strip()
+def valid_id(value, key=""):
+    if not isinstance(value, str) or not value or not value.isprintable() or value != value.strip():
+        return False
+    # Do not surface credentials echoed in place of an ID by a misconfigured gateway.
+    return not key or (value != key and "Bearer " + key not in value)
 
 
 def valid_config(data):
@@ -62,7 +75,7 @@ def valid_config(data):
         key, models = profile.get("key"), profile.get("models")
         if not isinstance(key, str) or not key.isprintable():
             return False
-        if not isinstance(models, list) or not all(valid_id(model) for model in models):
+        if not isinstance(models, list) or not all(valid_id(model, key) for model in models):
             return False
     active = data["active"]
     if active is None or active == []:
@@ -124,7 +137,10 @@ def save(data):
                 except FileNotFoundError:
                     current = None
                 if current != data["version"]:
-                    raise ConfigError("Model settings changed. Retry with the current configuration.")
+                    raise ConfigError(
+                        "Model settings changed. Retry with the current configuration.",
+                        "模型配置已更新，请重新选择。",
+                    )
             os.replace(f.name, path)
         finally:
             if os.path.exists(f.name):
@@ -161,7 +177,7 @@ def discover(profile):
         if not isinstance(page, dict) or not isinstance(page.get("data"), list) or page.get("error"):
             raise ValueError("Invalid model list")
         for row in page["data"]:
-            if isinstance(row, dict) and valid_id(row.get("id")):
+            if isinstance(row, dict) and valid_id(row.get("id"), profile.get("key")):
                 ids.add(row["id"])
         if page.get("has_more"):
             param, cursor = "after_id", page.get("last_id")
@@ -169,7 +185,7 @@ def discover(profile):
             param, cursor = "pageToken", page["nextPageToken"]
         else:
             break
-        if not valid_id(cursor):
+        if not valid_id(cursor, profile.get("key")):
             raise ValueError("Missing model cursor")
         path = "/models?" + urlencode({param: cursor})
     if not ids:
@@ -193,7 +209,11 @@ def complete(system, message):
     if not data["active"]:
         raise ValueError("No model selected")
     name, model = data["active"]
-    return chat(data["profiles"][name], model, system, message)
+    try:
+        return chat(data["profiles"][name], model, system, message)
+    except ValueError as exc:
+        # urllib validation errors can contain the raw Authorization header.
+        raise ModelError("Check the model and its configuration.", "请检查模型和服务商配置。") from exc
 
 
 def catalog(data=None):
@@ -217,8 +237,14 @@ def resolve(profiles, target):
         matches = [pair for pair in choices if pair[1].casefold() == target.casefold()]
     if not matches and target and ":" not in target:
         matches = [pair for pair in choices if target.casefold() in pair[1].casefold()]
-    if not target or len(matches) != 1:
-        raise ValueError("Use models to find a unique provider:model ID.")
+    if not target or not matches:
+        raise ModelError("No match. Type models to see available IDs.", "未找到型号，请输入「模型列表」查看。")
+    if len(matches) > 1:
+        examples = [f"{name}:{model}" for name, model in matches[:3]]
+        raise ModelError(
+            "Use a unique provider:model ID. Matches include " + ", ".join(examples),
+            "匹配到多个型号，请指定完整名称，例如" + "或".join(f"「换成 {item} 模型」" for item in examples),
+        )
     return matches[0]
 
 
@@ -229,7 +255,7 @@ def select(target, data=None):
     with LOCK:
         data = load() if data is None else data
         if data.get("error"):
-            raise ConfigError(CONFIG_ERROR)
+            raise ConfigError(CONFIG_ERROR, CONFIG_ERROR_ZH)
         if target == "local":
             data["active"] = []
         else:
@@ -237,9 +263,18 @@ def select(target, data=None):
             try:
                 chat(data["profiles"][name], model, "Reply only OK.", "Test")
             except Exception as exc:
-                raise ValueError("Chat probe failed. Model unchanged.") from exc
+                raise ModelError(
+                    "Chat probe failed. Model unchanged. Check the endpoint, key and model.",
+                    "试连失败，已保留原模型。请检查服务地址、密钥和型号。",
+                ) from exc
             data["active"] = [name, model]
-        save(data)
+        try:
+            save(data)
+        except OSError as exc:
+            raise ConfigError(
+                "Could not save providers.json. Check permissions and free space.",
+                "无法保存 providers.json，请检查文件权限和剩余空间。",
+            ) from exc
         return catalog(data)["active"]
 
 
@@ -249,7 +284,7 @@ def command(text, english):
     if text.lower() in ("models", "模型列表", "查看模型", "当前模型"):
         info = catalog()
         if info.get("error"):
-            return CONFIG_ERROR if english else "模型配置异常，已使用本地模式。请备份并修复 providers.json。"
+            return CONFIG_ERROR if english else CONFIG_ERROR_ZH
         title = "Current: " if english else "当前模型："
         return title + info["active"] + "\n" + "\n".join(info["models"])
     match = (
@@ -284,13 +319,13 @@ def setup():
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name in set(names[:-1]) | {"env", "local"}:
             raise ValueError("Choose a distinct profile name")
     if not valid_url(url):
-        raise SetupError("Use HTTPS or a loopback URL")
+        raise ModelError("Use HTTPS or a loopback URL")
     data = load()
     if data.get("error"):
         raise ConfigError(CONFIG_ERROR)
     old = data["profiles"].get(name, {})
     if old and old["url"] != url:
-        raise SetupError("Profile already uses another endpoint. Choose a different profile name.")
+        raise ModelError("Profile already uses another endpoint. Choose a different profile name.")
     print(url)
     key = getpass.getpass("API key (hidden, Enter reuses same endpoint): ").strip()
     if not key and old:
@@ -317,7 +352,8 @@ def setup():
             if not 1 <= int(value) <= len(visible):
                 continue
             value = visible[int(value)-1]
-        if not valid_id(value):
+        if not valid_id(value, key):
+            print("Invalid model ID. Enter a model ID or press Enter to cancel.")
             continue
         break
     profile["models"] = sorted(set(models + cached + [value]))
@@ -332,7 +368,7 @@ if __name__ == "__main__":
         setup()
     except (EOFError, KeyboardInterrupt):
         sys.exit("Cancelled")
-    except SetupError as exc:
+    except ModelError as exc:
         sys.exit(str(exc))
     except Exception as exc:
         sys.exit("Setup failed. Check endpoint, key and model. " + type(exc).__name__)
