@@ -12,7 +12,7 @@ const state = (rev, y = 97) => ({
   jobs: [],
 });
 
-async function mount(fetch, pathname = "/") {
+async function mount(fetch, pathname = "/", search = "") {
   const nodes = {};
   const style = {
     setProperty(k, v) {
@@ -46,7 +46,9 @@ async function mount(fetch, pathname = "/") {
   vm.runInNewContext(source, {
     document,
     fetch,
-    location: { pathname },
+    location: { pathname, search },
+    navigator: { language: "zh-CN" },
+    URLSearchParams,
     AbortController,
     setTimeout,
     clearTimeout,
@@ -122,4 +124,15 @@ test("public board fetches only the feed and never displays the composer", async
   assert.equal(nodes.form.hidden, true);
   assert.equal(nodes["#brand"].textContent, "公开");
   assert.equal(style["--width"], undefined);
+});
+
+test("English override localizes the composer without translating posts", async () => {
+  const data = state(1);
+  data.theme.hint = "告诉我，想改什么？";
+  data.posts.push({ title: "原文", body: "正文", stamp: 1 });
+  const { nodes, document } = await mount(() => response(data), "/", "?lang=en");
+  assert.equal(document.documentElement.lang, "en");
+  assert.equal(nodes["#heading"].textContent, "Feed");
+  assert.match(nodes.input.placeholder, /change/);
+  assert.equal(nodes["#posts"].children[0].children[2].textContent, "正文");
 });

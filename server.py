@@ -100,7 +100,7 @@ def worker():
         time.sleep(10)
 
 
-def rescue(message=""):
+def rescue(message="", lang="zh"):
     with connection() as db:
         rows = db.execute(
             "SELECT id,stamp,reason FROM history ORDER BY id DESC"
@@ -123,6 +123,21 @@ def rescue(message=""):
     )
     for i, stamp, reason in rows:
         page += f'<p><button name=action value="{i}">回滚 #{i}</button> {time.strftime("%F %T", time.localtime(stamp))} {html.escape(reason)}</p>'
+    if lang == "en":
+        for zh, en in {
+            'lang="zh"': 'lang="en"', 'href="/"': 'href="/?lang=en"',
+            "恢复界面保留内容和任务。回滚整个快照会暂停所有任务。":
+                "Reset keeps posts and jobs. Restoring a snapshot pauses all jobs.",
+            "恢复默认界面": "Reset layout", "暂停全部任务": "Pause all jobs",
+            "返回主站": "Back to molt", "回滚 #": "Restore #", "救援": "Recovery",
+            "调度": "Scheduler", "撤销": "Undo",
+            "表单已失效，请重试。": "Form expired. Please retry.",
+            "救援请求无效，请重新选择。": "Invalid request. Choose again.",
+            "快照已过期，请从最新列表选择": "Snapshot expired. Choose from the updated list.",
+        }.items():
+            page = page.replace(zh, en)
+        if SCRIPT_WARNING:
+            page = page.replace(html.escape(SCRIPT_WARNING), "Invalid MOLT_SCRIPTS. Scripts disabled until fixed and restarted.")
     return page + "</form></html>"
 
 
@@ -141,6 +156,12 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.end_headers()
         self.wfile.write(data)
+
+    def language(self):
+        lang = parse_qs(self.path.partition("?")[2]).get("lang", [""])[0]
+        if lang in ("en", "zh"):
+            return lang
+        return "zh" if self.headers.get("Accept-Language", "zh").lower().startswith("zh") else "en"
 
     def recovery_path(self):
         return self.path.split("?", 1)[0].rstrip("/") in (
@@ -178,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
         if not public and not self.auth():
             return
         if self.recovery_path():
-            return self.send(rescue())
+            return self.send(rescue(lang=self.language()))
         if path == "/":
             return self.send((ROOT / "index.html").read_bytes())
         if path in ("/state", "/feed"):
@@ -214,17 +235,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             form = parse_qs(raw.decode(), keep_blank_values=True)
             if form.get("nonce") != [NONCE]:
-                return self.send(rescue("表单已失效，请重试。"), code=403)
+                return self.send(rescue("表单已失效，请重试。", self.language()), code=403)
             actions = form.get("action", [])
             if len(actions) != 1:
                 raise ValueError
             recover(actions[0])
         except SnapshotExpired as exc:
-            return self.send(rescue(str(exc)), code=409)
+            return self.send(rescue(str(exc), self.language()), code=409)
         except ValueError:
-            return self.send(rescue("救援请求无效，请重新选择。"), code=400)
+            return self.send(rescue("救援请求无效，请重新选择。", self.language()), code=400)
         self.send_response(303)
-        self.send_header("Location", self.path.split("?", 1)[0])
+        self.send_header("Location", self.path.partition("?")[0] + "?lang=" + self.language())
         self.end_headers()
 
     def do_POST(self):
@@ -241,13 +262,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.submit_rescue(raw)
         if self.path != "/ask" or self.headers.get("X-molt") != "1":
             return self.send_error(403)
+        error = False
+        lang = self.language()
         try:
-            reply = ask(json.loads(raw)["command"])
+            payload = json.loads(raw)
+            lang = payload.get("lang", lang)
+            reply = ask(payload["command"], lang)
         except Exception as e:
+            error = True
             reply = "未完成 · " + (
                 str(e)[:100] if type(e) == ValueError else type(e).__name__
             )
-        self.send(json.dumps(dict(reply=reply)), "application/json")
+            if lang == "en":
+                detail = str(e) if type(e) == ValueError and str(e).isascii() else "Check the command, values and configuration."
+                reply = "Failed: " + detail[:120]
+        self.send(json.dumps(dict(reply=reply, error=error)), "application/json")
 
 
 if __name__ == "__main__":

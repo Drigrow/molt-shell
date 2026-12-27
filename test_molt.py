@@ -571,3 +571,32 @@ class App(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("MOLT_SCRIPTS", result.stdout)
                 self.assertNotIn("secret", result.stdout + result.stderr)
+
+    def test_english_commands_and_confirmation(self):
+        for command in (
+            "bar top-right width 420", "dark grid 3",
+            "post Note|Light 原文", "watch Source https://example.org 30",
+            "schedule Source|15 8 * * *", "pause Source",
+        ):
+            self.assertEqual(agent.ask(command, "en"), "Done.")
+        state = self.state()
+        self.assertEqual(state["posts"][0]["body"], "Light 原文")
+        self.assertEqual(state["theme"]["columns"], 3)
+        self.assertEqual(state["theme"]["x"], 100)
+        self.assertFalse(state["jobs"][0]["active"])
+        answer = agent.ask("delete-post Note", "en")
+        agent.ask(re.search("confirm [a-f0-9]{6}", answer)[0], "en")
+        self.assertFalse(self.state()["posts"])
+        agent.ask("undo", "en")
+        self.assertEqual(self.state()["posts"], state["posts"])
+        self.assertIn("已恢复", agent.ask("恢复默认界面"))
+
+    def test_language_per_request(self):
+        request = self.start_web()
+        headers = {"Accept-Language": "en-US,en;q=0.9"}
+        for page in ("/shell", "/rescue", "/recovery"):
+            self.assertIn("Reset layout", request(page, "shell", **headers)[1])
+            self.assertIn("恢复默认界面", request(page+"?lang=zh", "shell", **headers)[1])
+        body = json.dumps(dict(command="draft Test|正文", lang="en"))
+        result = request("/ask", "admin", body, **{"X-Molt": "1"})
+        self.assertEqual(json.loads(result[1])["reply"], "Done.")

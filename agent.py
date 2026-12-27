@@ -1,4 +1,5 @@
 import copy
+from contextvars import ContextVar
 import json
 import os
 import re
@@ -55,9 +56,42 @@ def summarize(instruction, body):
     )[:1800]
 
 
+EN = ContextVar("english", default=False)
+
+
+def tr(zh, en):
+    return en if EN.get() else zh
+
+
+ALIASES = {
+    "draft": "草稿", "post": "发布", "edit": "改稿", "publish": "公开",
+    "unpublish": "下架", "pin": "置顶", "unpin": "取消置顶", "delete": "删除",
+    "delete-job": "删除任务", "delete-post": "删除内容", "watch": "监测",
+    "pause": "暂停", "resume": "恢复", "schedule": "改周期", "script": "脚本",
+    "search": "搜索",
+}
+
+
+def local_alias(command):
+    head, _, rest = command.partition(" ")
+    key = head.lower()
+    if key in ALIASES and rest:
+        return ALIASES[key] + " " + rest
+    if key in ("bar", "dark", "light", "grid", "list"):
+        labels = {
+            "top-right": "右上", "top-left": "左上", "bottom-right": "右下",
+            "bottom-left": "左下", "top": "顶部", "bottom": "底部", "center": "居中",
+            "width": "宽", "radius": "圆角", "size": "字号", "dark": "深色",
+            "light": "浅色", "list": "列表", "bar": "输入框",
+        }
+        text = re.sub(r"\bgrid ([1-4])\b", lambda m: "一二三四"[int(m[1])-1] + "列", command.lower())
+        return " ".join(labels.get(w, w) for w in text.split())
+    return command
+
+
 def plan(command, state):
     if command in ("恢复默认界面", "重置界面"):
-        return {"reply": "已恢复默认界面", "actions": [{"op": "reset"}]}
+        return {"reply": tr("已恢复默认界面", "Layout restored."), "actions": [{"op": "reset"}]}
     url = os.getenv("MOLT_API", "")
     if url:
         context = dict(
@@ -67,11 +101,11 @@ def plan(command, state):
             posts=[{k: v for k, v in p.items() if k != "body"} for p in state["posts"]],
         )
         output = complete(
-            PROMPT,
+            PROMPT.replace("中文回答", "用英语回答") if EN.get() else PROMPT,
             json.dumps(dict(context=context, command=command), ensure_ascii=False),
         )
         return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", output.strip()))
-    return local(command, state)
+    return local(local_alias(command), state)
 
 
 def local(c, state):
@@ -95,9 +129,9 @@ def local(c, state):
         if not matches:
             matches = [x for x in items if x.get("title", x.get("name")) == name]
         if not matches:
-            raise ValueError("未找到对应名称或编号")
+            raise ValueError(tr("未找到对应名称或编号", "No matching name or ID."))
         if len(matches) > 1:
-            raise ValueError("存在同名记录，请用页面上的 #编号 指定，或区分「删除任务」和「删除内容」")
+            raise ValueError(tr("存在同名记录，请用页面上的 #编号 指定，或区分「删除任务」和「删除内容」", "Ambiguous name. Use #ID, delete-job or delete-post."))
         item = matches[0]
         action = dict(id=item["id"], op="post" if "title" in item else "job")
         if head.startswith("删除"):
@@ -112,7 +146,7 @@ def local(c, state):
             action.update(published=head == "公开")
         else:
             action.update(active=head == "恢复")
-        return dict(reply="已应用本地指令", actions=[action])
+        return dict(reply=tr("已应用本地指令", "Done."), actions=[action])
     if head in ("脚本", "搜索"):
         name, source, schedule = rest.split("|", 2)
         action = dict(
@@ -122,7 +156,7 @@ def local(c, state):
             kind="script" if head == "脚本" else "search",
             schedule=int(schedule) if schedule.isdigit() else schedule,
         )
-        return dict(reply="已创建任务", actions=[action])
+        return dict(reply=tr("已创建任务", "Job created."), actions=[action])
     patch = {}
     for label, xy in [
         ("右下", (100, 100)),
@@ -171,10 +205,10 @@ def local(c, state):
         action = dict(op="theme", set=patch)
     else:
         return dict(
-            reply="本地模式支持「输入框右下角 宽 420」「深色 三列」「发布 标题|正文」「监测 示例 https://example.org 30」「恢复默认界面」。自由指令需要配置模型。",
+            reply=tr("本地模式支持「输入框右下角 宽 420」「深色 三列」「发布 标题|正文」「监测 示例 https://example.org 30」「恢复默认界面」。自由指令需要配置模型。", "Try dark grid 3, bar top-right width 420, post Hello|World, watch Example https://example.org 30, or reset."),
             actions=[],
         )
-    return dict(reply="已应用本地指令", actions=[action])
+    return dict(reply=tr("已应用本地指令", "Done."), actions=[action])
 
 
 def string(v, n):
@@ -258,11 +292,15 @@ def apply(state, actions):
         if op == "delete" and existing:
             if "title" in existing:
                 check = f"删除内容「{existing['title']}」#{existing['id']}"
+                if EN.get():
+                    check = f"Delete post “{existing['title']}” #{existing['id']}"
                 if edit_linked_post(s, existing, True):
-                    check += "，保留任务并关闭自动公开"
+                    check += tr("，保留任务并关闭自动公开", " (keep job, disable auto-publishing)")
                 s["posts"].remove(existing)
             else:
                 check = f"删除任务「{existing['name']}」#{existing['id']}，保留已有内容"
+                if EN.get():
+                    check = f"Delete job “{existing['name']}” #{existing['id']} (keep posts)"
                 for post in s["posts"]:
                     if post.get("job") == existing["id"]:
                         del post["job"]
@@ -333,7 +371,7 @@ def apply(state, actions):
                 )
             )
         ):
-            confirm.append("自动公开 " + existing["name"])
+            confirm.append(tr("自动公开 ", "Auto-publish ") + existing["name"])
         existing.update({k: a[k] for k in fields if k in a})
         j = existing
         for key in ("active", "published", "pinned", "autoPublish"):
@@ -355,14 +393,14 @@ def apply(state, actions):
         if string(j["instruction"], 600) and not os.getenv("MOLT_API"):
             raise ValueError("摘要需要模型")
         if j["autoPublish"] and not a.get("id"):
-            confirm.append("自动公开 " + j["name"])
+            confirm.append(tr("自动公开 ", "Auto-publish ") + j["name"])
         if j["kind"] == "fetch":
             target(j["source"])
         elif j["kind"] == "script" and j["source"] in SCRIPTS:
             if j["active"]:
-                confirm.append(f"运行脚本 {j['source']} / {j['schedule']}")
+                confirm.append(tr("运行脚本 ", "Run script ") + f"{j['source']} / {j['schedule']}")
         elif j["kind"] != "search" or not os.getenv("MOLT_SEARCH"):
-            raise ValueError("未配置搜索服务或该脚本不在允许列表")
+            raise ValueError(tr("未配置搜索服务或该脚本不在允许列表", "Configure search or check the script allowlist."))
         j.update(
             status="等待" if j["active"] else "暂停",
             generation=secrets.token_hex(6),
@@ -373,8 +411,19 @@ def apply(state, actions):
 pending = {}
 
 
-def ask(c):
+def ask(c, lang="zh"):
+    token = EN.set(lang == "en")
+    try:
+        return _ask(c)
+    finally:
+        EN.reset(token)
+
+
+def _ask(c):
     c = string(c, 4000).strip()
+    c = {"reset": "恢复默认界面", "undo": "撤销"}.get(c.lower(), c)
+    if c.lower().startswith("confirm "):
+        c = "确认 " + c[8:].strip()
     with connection() as db:
         rev, state = read(db)
         if c == "撤销":
@@ -382,12 +431,12 @@ def ask(c):
                 "SELECT id FROM history WHERE reason='Agent' ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if not row:
-                return "暂无操作"
+                return tr("暂无操作", "Nothing to undo.")
             last = db.execute(
                 "SELECT reason FROM history WHERE reason!='调度' ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if last[0] != "Agent":
-                return "请通过 /shell 选择历史版本"
+                return tr("请通过 /shell 选择历史版本", "Choose a snapshot at /shell.")
             before = (
                 read(db, row[0] - 1)[1]
                 if row[0] > 1
@@ -395,15 +444,15 @@ def ask(c):
             )
             pause_all(before)
             save(db, before, "撤销")
-            return "已回滚上一次指令及之后的更新，任务已暂停"
+            return tr("已回滚上一次指令及之后的更新，任务已暂停", "Last change undone. All jobs paused.")
         if c.startswith("确认 "):
             token = c.split(" ", 1)[1]
             expires, old, actions = pending.pop(token, (0, -1, []))
             if expires < time.time() or rev != old:
-                raise ValueError("确认已过期或数据已更新，请重新发出指令")
+                raise ValueError(tr("确认已过期或数据已更新，请重新发出指令", "Confirmation expired or state changed. Repeat the command."))
             new, _ = apply(state, actions)
             save(db, new, "Agent")
-            return "已确认并执行"
+            return tr("已确认并执行", "Confirmed and applied.")
     result = plan(c, state)
     if not isinstance(result, dict) or not isinstance(result.get("actions"), list):
         raise ValueError("缺少有效的动作列表")
@@ -413,11 +462,13 @@ def ask(c):
     new, checks = apply(state, result["actions"])
     with connection() as db:
         if read(db)[0] != rev:
-            raise ValueError("数据已更新，请重试")
+            raise ValueError(tr("数据已更新，请重试", "State changed. Please retry."))
         if checks:
             token = secrets.token_hex(3)
             pending.clear()
             pending[token] = (time.time() + 120, rev, result["actions"])
+            if EN.get():
+                return ". ".join(checks) + f'. Type "confirm {token}" within 2 minutes to apply all actions.'
             return (
                 "；".join(checks) + "。两分钟内输入「确认 " + token + "」执行整组操作"
             )

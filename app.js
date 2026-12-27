@@ -3,10 +3,19 @@ const admin = location.pathname === "/";
 const form = $("form"),
   input = $("input"),
   out = $("output");
+const override = new URLSearchParams(location.search).get("lang");
+const en = override === "en" || (override !== "zh" && !/^zh/i.test(navigator.language));
+const locale = en ? "en" : "zh-CN";
+const tr = (zh, english) => en ? english : zh;
+document.documentElement.lang = locale;
+$("#heading").textContent = tr("信息流", "Feed");
+$("#live").textContent = tr("连接中", "Connecting");
+input.setAttribute("aria-label", tr("给 molt 的指令", "Command for molt"));
+$("button").setAttribute("aria-label", tr("发送指令", "Send command"));
 let version = -1,
   busy = false,
   loading = null;
-const day = new Intl.DateTimeFormat("zh-CN", {
+const day = new Intl.DateTimeFormat(locale, {
   month: "long",
   day: "numeric",
   weekday: "long",
@@ -36,6 +45,12 @@ function add(parent, tag, text, cls = "") {
   parent.append(el);
   return el;
 }
+function jobStatus(job) {
+  const status = job.active || job.status === "Cron 无效，已暂停" ? job.status : "暂停";
+  if (!en) return status;
+  return ({正常:"OK", 等待:"Waiting", 暂停:"Paused", 内容已满:"Post limit reached",
+    "Cron 无效，已暂停":"Paused: invalid cron"})[status] || (status || "").replace("失败 / ", "Failed / ");
+}
 function render(s) {
   const t = s.theme,
     css = document.documentElement.style;
@@ -60,21 +75,32 @@ function render(s) {
     form.style.marginTop = (1 - t.y / 50) * 14 + "px";
     form.classList.toggle("high", t.y < 50);
     form.hidden = false;
-    input.placeholder = t.hint;
-    $("#mode").textContent = s.mode + "模式";
+    input.placeholder = en && t.hint === "告诉我，想改什么？" ? "What would you like to change?" : t.hint;
+    $("#mode").textContent = tr(s.mode + "模式", s.mode === "模型" ? "Model" : "Local");
   }
   const posts = $("#posts"),
     tasks = $("#tasks");
   posts.replaceChildren();
   tasks.replaceChildren();
-  $("#summary").textContent = admin
+  const active = s.jobs.filter((j) => j.active).length;
+  const count = s.posts.length;
+  $("#summary").textContent = en
+    ? (admin ? count + " posts  /  " + active + " active jobs" : count + " public posts")
+    : admin
     ? s.posts.length +
       " 条内容  /  " +
-      s.jobs.filter((j) => j.active).length +
+      active +
       " 个任务运行中"
     : s.posts.length + " 条公开内容";
   if (!s.posts.length) {
-    const examples = admin
+    const examples = en
+      ? (admin ? [
+          ["01   /   Layout", "Move the command bar", "bar top-right width 420"],
+          ["02   /   Posts", "Publish your first post", "post Hello|My first update."],
+          ["03   /   Jobs", "Watch a page", "watch Example https://example.org 30"],
+          ["04   /   Shortcuts", "Focus the command bar", "Press ⌘ K or Ctrl K. Type reset to restore the layout."],
+        ] : [["molt", "No public posts yet", ""]])
+      : admin
       ? [
           ["01   /   外观", "让输入框挪个位置", "输入框移到右上角，宽 420"],
           [
@@ -114,15 +140,15 @@ function render(s) {
     add(
       meta,
       "span",
-      (p.pinned ? "置顶 · " : "") +
-        (p.published ? "公开" : "草稿") +
+      (p.pinned ? tr("置顶 · ", "Pinned · ") : "") +
+        (p.published ? tr("公开", "Public") : tr("草稿", "Draft")) +
         ref(p.title, p.id),
     );
-    add(meta, "time", new Date(p.stamp * 1000).toLocaleString("zh-CN"));
+    add(meta, "time", new Date(p.stamp * 1000).toLocaleString(locale));
     add(card, "h2", p.title);
     add(card, "p", p.body);
   }
-  if (s.jobs.length) add(tasks, "h2", "本地任务");
+  if (s.jobs.length) add(tasks, "h2", tr("本地任务", "Local jobs"));
   for (const j of s.jobs) {
     const row = add(tasks, "div", "", "job");
     add(row, "b", j.name + ref(j.name, j.id));
@@ -132,8 +158,8 @@ function render(s) {
       [
         j.kind,
         typeof j.schedule === "number" ? j.schedule + " min" : j.schedule,
-        j.active || j.status === "Cron 无效，已暂停" ? j.status : "暂停",
-        j.last ? new Date(j.last * 1000).toLocaleString("zh-CN") : "",
+        jobStatus(j),
+        j.last ? new Date(j.last * 1000).toLocaleString(locale) : "",
       ].join("  /  "),
     );
   }
@@ -156,9 +182,9 @@ async function sync(force = false) {
       render(data);
       version = data.rev;
     }
-    $("#live").textContent = "已连接";
+    $("#live").textContent = tr("已连接", "Connected");
   } catch {
-    if (request === loading) $("#live").textContent = "重连中";
+    if (request === loading) $("#live").textContent = tr("重连中", "Reconnecting");
   } finally {
     clearTimeout(timeout);
     if (request === loading) loading = null;
@@ -173,19 +199,19 @@ form.onsubmit = async (e) => {
   if (!admin || busy || !input.value.trim()) return;
   busy = true;
   input.readOnly = true;
-  say("正在处理…");
+  say(tr("正在处理…", "Working…"));
   try {
     const res = await fetch("/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Molt": "1" },
-      body: JSON.stringify({ command: input.value }),
+      body: JSON.stringify({ command: input.value, lang: locale }),
     });
-    const { reply } = await res.json();
-    if (!reply.startsWith("未完成")) input.value = "";
+    const { reply, error } = await res.json();
+    if (!error && !reply.startsWith("未完成")) input.value = "";
     await sync(true);
     say(reply);
   } catch {
-    say("连接中断，请检查结果。");
+    say(tr("连接中断，请检查结果。", "Connection lost. Check the result before retrying."));
   } finally {
     input.readOnly = false;
     busy = false;
@@ -193,7 +219,7 @@ form.onsubmit = async (e) => {
   }
 };
 input.oninput = () => {
-  if (!out.textContent.includes("两分钟内输入「确认 ")) out.hidden = true;
+  if (!/两分钟内输入「确认 |confirm [0-9a-f]{6}/.test(out.textContent)) out.hidden = true;
 };
 document.onkeydown = (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && admin) {
