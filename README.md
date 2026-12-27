@@ -41,7 +41,9 @@ Enter one command at a time. Both English and [Chinese](README.zh-CN.md) command
 | Change the layout | `dark grid 3` or `light list` |
 | Restore the default layout | `reset` |
 | Save a draft | `draft Log\|First version` |
-| Edit a post | `edit Log\|Second version` |
+| Replace the whole body | `edit Log\|Second version` |
+| Replace paragraph 2 | `paragraph Log\|2\|New second paragraph.` |
+| Rename a post | `rename Log\|Flight notes` |
 | Publish or withdraw it | `publish Log` or `unpublish Log` |
 | Pin or unpin it | `pin Log` or `unpin Log` |
 | Watch a page every 30 minutes | `watch Example https://example.org 30` |
@@ -54,6 +56,12 @@ A watched page produces a post with the same name as its job. Use `delete-job Ex
 Deletion, script activation and automatic publishing require confirmation. Type the displayed command, such as `confirm abc123`, within 120 seconds. A restart, state change or new confirmation request invalidates the code. Confirmation applies to the entire batch.
 
 **Undo** restores the state before the last agent change, including reverting subsequent scheduler updates. It pauses every job. Use recovery for older snapshots.
+
+### Edit one paragraph
+
+Use `paragraph Log|2|New text` for a literal replacement. With a model connected, try `revise Log|2|Make it more concise`. Only the selected paragraph and your instruction go into this model request. It cannot rename, publish or run other actions. The first nonblank line is paragraph 1. Blank lines and the rest of the post stay intact.
+
+Use an exact title or `#ID`. Duplicate titles need an ID. Structured draft, edit, paragraph, rename and publish commands stay local even with a model connected. `publish Log` publishes the existing post. Use `post Log|Body` to create a new public post.
 
 ## Connect a model
 
@@ -89,7 +97,7 @@ Try asking:
 
 The model handles ordinary requests independently, without chat history. Reset, undo and confirmation stay local. The server validates every action before saving the batch. You can change colors, fonts, spacing, radii, the site name, list or grid layout (1–4 columns), and the bar's position, width, text size and placeholder. Narrow screens use one column. The agent cannot inject HTML, CSS or JavaScript or edit source files.
 
-**Data sent to the provider** includes your command, theme, job settings and URLs, script aliases, post titles and metadata. Existing post bodies are excluded from routine management requests. If you request summaries, changed source material goes to the model in a separate text-only request without tools. Keep secrets out of commands, URLs and titles. Review sources before enabling automatic publication.
+**Data sent to the provider** for free-form management includes your command, theme, job settings and URLs, script aliases, post titles and metadata. Existing post bodies are excluded. Paragraph revisions and summaries use separate requests without tools, with the selected paragraph or changed source material respectively. Keep secrets out of commands, URLs and titles. Review sources before enabling automatic publication.
 
 ## Scheduling in plain language
 

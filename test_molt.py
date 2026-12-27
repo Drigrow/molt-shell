@@ -21,7 +21,7 @@ import server
 import store
 
 
-class App(unittest.TestCase):
+class SiteTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -45,6 +45,29 @@ class App(unittest.TestCase):
         self.assertIn("确认 ", answer)
         agent.ask(re.search("确认 [0-9a-f]+", answer)[0])
 
+    def start_web(self):
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+
+        def request(path, user="", data=None, **headers):
+            client = HTTPConnection(*http.server_address, timeout=5)
+            if user:
+                creds = user + ":" + ("a" if user == "admin" else "b") * 20
+                headers["Authorization"] = (
+                    "Basic " + base64.b64encode(creds.encode()).decode()
+                )
+            client.request("POST" if data else "GET", path, data, headers)
+            resp = client.getresponse()
+            body = resp.read().decode()
+            client.close()
+            return resp.status, body
+
+        return request
+
+
+class App(SiteTest):
     def test_cron(self):
         monday = datetime.datetime(2026, 12, 28, 8, 30)
         self.assertTrue(jobs.cron("*/15 7-9 * 12 1,3", monday))
@@ -425,27 +448,6 @@ class App(unittest.TestCase):
         self.assertFalse(self.state()["jobs"][0]["active"])
         with self.assertRaises(ValueError):
             agent.ask("恢复 汇总")
-
-    def start_web(self):
-        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
-        threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
-        self.addCleanup(http.server_close)
-        self.addCleanup(http.shutdown)
-
-        def request(path, user="", data=None, **headers):
-            client = HTTPConnection(*http.server_address, timeout=5)
-            if user:
-                creds = user + ":" + ("a" if user == "admin" else "b") * 20
-                headers["Authorization"] = (
-                    "Basic " + base64.b64encode(creds.encode()).decode()
-                )
-            client.request("POST" if data else "GET", path, data, headers)
-            resp = client.getresponse()
-            body = resp.read().decode()
-            client.close()
-            return resp.status, body
-
-        return request
 
     def test_web(self):
         request = self.start_web()
