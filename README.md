@@ -75,6 +75,10 @@ The model handles ordinary requests independently, without chat history. Reset, 
 
 **Data sent to the provider** includes your command, theme, job settings and URLs, script aliases, post titles and metadata. Existing post bodies are excluded from routine management requests. If you request summaries, changed source material goes to the model in a separate text-only request without tools. Keep secrets out of commands, URLs and titles. Review sources before enabling automatic publication.
 
+## Scheduling in plain language
+
+With a model connected, describe when a job should run. The agent translates calendar rules into five-field cron using server local time. For example, “Check https://example.org every Monday, Wednesday and Friday at 8:30 am” maps to `30 8 * * 1,3,5`. “Check every 72 hours” becomes a fixed interval of 4,320 minutes, so month boundaries do not reset the cadence. Check the resulting schedule on the admin page. One-off and sub-minute schedules are unsupported.
+
 ## Sources and scheduled jobs
 
 For search, configure a public SearXNG endpoint with JSON output. Register local scripts as fixed argument lists. Both settings are optional.
@@ -92,7 +96,7 @@ script Daily|report|0 8 * * *
 watch Example https://example.org 15 8 * * *
 ```
 
-- **Intervals** accept 1–1440 whole minutes. The first run is due at the next check. Pausing, resuming and rescheduling preserve the last run time and source hash. A new interval counts from the last run.
+- **Intervals** accept any positive whole number of minutes. The first run is due at the next check. Pausing, resuming and rescheduling preserve the last run time and source hash. A new interval counts from the last run.
 - **Cron** uses server local time and five fields in this order — minute, hour, day of month, month, weekday. Use numbers, wildcards, lists, ranges and steps such as `*/5` or `1-30/5`. Sunday is 0 or 7. Missed minutes are skipped.
 - **Calendar rules** require either day field to match when both are restricted. If either starts with an asterisk, both must match. For example, `0 8 */1 * 1` runs only on Mondays at 08:00. Invalid legacy schedules pause automatically. Correct them with `schedule`, then use `resume`.
 - **Fetching** accepts public HTTP(S) URLs on ports 80 and 443. It reads up to 512 KiB of static text without running JavaScript. Search keeps the first six titles and URLs. Summaries use up to 10,000 characters. Generated posts display up to 1,800.
@@ -103,7 +107,7 @@ The admin page shows job status and last run time. The limits are 32 jobs and 10
 
 ### System cron
 
-The built-in scheduler runs jobs serially and waits ten seconds after each pass. Slow jobs can delay the next pass. To use system cron instead, set `MOLT_EXTERNAL_CRON=1`, restart, and add this line to the same user's crontab with the actual absolute path:
+The built-in scheduler runs jobs serially. It wakes on commands, at minute boundaries and when an interval comes due. Slow jobs can delay the next pass. To use system cron instead, set `MOLT_EXTERNAL_CRON=1`, restart, and add this line to the same user's crontab with the actual absolute path:
 
 ```cron
 * * * * * /opt/molt/run.sh --tick

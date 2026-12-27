@@ -30,7 +30,7 @@ def tick():
         now = int(time.time())
         invalid = False
         if isinstance(schedule, int):
-            if now - j["last"] < schedule * 60:
+            if j["last"] and now - j["last"] < schedule * 60:
                 continue
         elif j["last"] // 60 == now // 60:
             continue
@@ -91,13 +91,37 @@ def tick():
             save(db, s, "调度")
 
 
+WAKE = threading.Event()
+
+
+def next_delay(jobs, now):
+    # Cron can change at a minute boundary. Intervals keep their own seconds.
+    delay = 60 - now % 60
+    for job in jobs:
+        if job["active"] and isinstance(job["schedule"], int):
+            due = job["last"] + job["schedule"] * 60
+            if not job["last"] or due <= now:
+                return 0
+            if due < now + delay:
+                delay = due - now
+    return delay
+
+
 def worker():
     while True:
+        WAKE.clear()
+        start = time.time()
         try:
             tick()
+            with connection() as db:
+                _, state = read(db)
+            now = time.time()
+            if start // 60 != now // 60:
+                continue
+            WAKE.wait(next_delay(state["jobs"], now))
         except Exception as e:
             print("scheduler:", type(e).__name__, file=sys.stderr)
-        time.sleep(10)
+            WAKE.wait(60 - time.time() % 60)
 
 
 def rescue(message="", lang="zh"):
@@ -240,6 +264,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(actions) != 1:
                 raise ValueError
             recover(actions[0])
+            WAKE.set()
         except SnapshotExpired as exc:
             return self.send(rescue(str(exc), self.language()), code=409)
         except ValueError:
@@ -268,6 +293,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw)
             lang = payload.get("lang", lang)
             reply = ask(payload["command"], lang)
+            WAKE.set()
         except Exception as e:
             error = True
             reply = "未完成 · " + (

@@ -95,12 +95,12 @@ class App(unittest.TestCase):
         self.assertEqual(self.state()["posts"][0]["title"], "正常")
 
     def test_bounds(self):
-        for n in [0, 1441]:
+        for n in [0, -1]:
             with self.assertRaises(ValueError):
                 agent.ask(f"监测 测试 https://example.org {n}")
-        for n in [1, 1440]:
+        for n in [1, 1440, 1441, 4320]:
             agent.ask(f"监测 测试 https://example.org {n}")
-        self.assertEqual(len(self.state()["jobs"]), 2)
+        self.assertEqual(len(self.state()["jobs"]), 4)
         for url in [
             "http://127.0.0.1",
             "http://[::1]",
@@ -600,3 +600,24 @@ class App(unittest.TestCase):
         body = json.dumps(dict(command="draft Test|正文", lang="en"))
         result = request("/ask", "admin", body, **{"X-Molt": "1"})
         self.assertEqual(json.loads(result[1])["reply"], "Done.")
+
+    def test_adaptive_wake(self):
+        job = dict(active=True, schedule=1, last=101)
+        self.assertEqual(server.next_delay([job], 150.5), 10.5)
+        self.assertEqual(server.next_delay([job], 161), 0)
+        job["active"] = False
+        self.assertEqual(server.next_delay([job], 161), 19)
+        self.assertEqual(server.next_delay([], 179.75), 0.25)
+
+    def test_multiday_interval_and_first_run(self):
+        agent.ask("watch Docs https://example.org 4320")
+        with (
+            patch.object(server, "time") as clock,
+            patch.object(server, "execute", return_value=("hash", "ok")) as run,
+        ):
+            clock.time.side_effect = [100, 100 + 259199, 100 + 259200]
+            server.tick()
+            server.tick()
+            self.assertEqual(run.call_count, 1)
+            server.tick()
+            self.assertEqual(run.call_count, 2)
