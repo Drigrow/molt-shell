@@ -7,7 +7,7 @@ import sys
 import tempfile
 import threading
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import store
 
@@ -20,6 +20,10 @@ PRESETS = {
     "compatible": "",
 }
 LOCK = threading.RLock()
+
+
+class SetupError(ValueError):
+    """A setup instruction safe to display without exposing provider responses."""
 
 
 def config_path():
@@ -64,7 +68,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def request(profile, path, payload=None):
     headers = {"Content-Type": "application/json"}
     key = profile["key"]
-    if path == "/models" and urlsplit(profile["url"]).hostname == "api.anthropic.com":
+    if path.partition("?")[0] == "/models" and urlsplit(profile["url"]).hostname == "api.anthropic.com":
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
     elif key:
         headers["Authorization"] = "Bearer " + key
@@ -74,13 +78,36 @@ def request(profile, path, payload=None):
         return json.loads(res.read(8 * 1024 * 1024))
 
 
+def valid_id(value):
+    return isinstance(value, str) and value.isprintable() and bool(value.strip()) and value == value.strip()
+
+
 def discover(profile):
-    rows = request(profile, "/models")["data"]
-    ids = sorted({row["id"] for row in rows if isinstance(row.get("id"), str)
-                  and row["id"].isprintable() and row["id"].strip()})
+    # Build every page on the same endpoint. Never follow a provider-supplied URL.
+    ids, seen = set(), set()
+    path = "/models"
+    while True:
+        if path in seen or len(seen) >= 20:
+            raise ValueError("Incomplete model list")
+        seen.add(path)
+        page = request(profile, path)
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list) or page.get("error"):
+            raise ValueError("Invalid model list")
+        for row in page["data"]:
+            if isinstance(row, dict) and valid_id(row.get("id")):
+                ids.add(row["id"])
+        if page.get("has_more"):
+            param, cursor = "after_id", page.get("last_id")
+        elif page.get("nextPageToken"):
+            param, cursor = "pageToken", page["nextPageToken"]
+        else:
+            break
+        if not valid_id(cursor):
+            raise ValueError("Missing model cursor")
+        path = "/models?" + urlencode({param: cursor})
     if not ids:
         raise ValueError("No models returned")
-    return ids
+    return sorted(ids)
 
 
 def chat(profile, model, system, message):
@@ -176,9 +203,11 @@ def setup():
         raise ValueError("Use HTTPS or a loopback URL")
     data = load()
     old = data["profiles"].get(name, {})
+    if old and old["url"] != url:
+        raise SetupError("Profile already uses another endpoint. Choose a different profile name.")
     print(url)
     key = getpass.getpass("API key (hidden, Enter reuses same endpoint): ").strip()
-    if not key and old.get("url") == url:
+    if not key and old:
         key = old["key"]
     profile = dict(url=url, key=key)
     try:
@@ -186,6 +215,8 @@ def setup():
     except Exception:
         print("Could not list models. Enter a model ID manually or cancel.")
         models = []
+    # A temporary discovery failure must not erase other switch targets.
+    cached = old["models"] if not models and old.get("key") == key else []
     while True:
         query = input("Filter / 筛选 [Enter = all]: ").strip().lower() if models else ""
         visible = [m for m in models if query in m.lower()]
@@ -196,12 +227,14 @@ def setup():
             return
         if value == "/":
             continue
-        if value.isdigit():
+        if visible and value.isdecimal():
             if not 1 <= int(value) <= len(visible):
                 continue
             value = visible[int(value)-1]
+        if not valid_id(value):
+            continue
         break
-    profile["models"] = sorted(set(models + [value]))
+    profile["models"] = sorted(set(models + cached + [value]))
     data["profiles"][name] = profile
     if input("Send one billable chat probe and save? / 试连并保存？[y/N] ").lower() == "y":
         print("Active:", select(name + ":" + value, data))
@@ -213,5 +246,7 @@ if __name__ == "__main__":
         setup()
     except (EOFError, KeyboardInterrupt):
         sys.exit("Cancelled")
+    except SetupError as exc:
+        sys.exit(str(exc))
     except Exception as exc:
         sys.exit("Setup failed. Check endpoint, key and model. " + type(exc).__name__)

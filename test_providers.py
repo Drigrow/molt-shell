@@ -1,0 +1,93 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+import providers
+import store
+
+
+class Providers(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for change in (
+            patch.object(store, "DB", Path(temp.name) / "test.sqlite"),
+            patch.dict(os.environ, MOLT_API="", MOLT_MODEL="", MOLT_KEY=""),
+        ):
+            change.start()
+            self.addCleanup(change.stop)
+        self.path = providers.config_path()
+        self.url = "https://example.org/v1"
+        self.profile = dict(url=self.url, key="mock-secret", models=["a", "b"])
+        self.config = dict(profiles={"demo": self.profile}, active=["demo", "a"])
+
+    def wizard(self, inputs, responses, key=""):
+        output = io.StringIO()
+        with (
+            patch.object(providers.sys.stdin, "isatty", return_value=True),
+            patch("builtins.input", side_effect=inputs),
+            patch.object(providers.getpass, "getpass", return_value=key),
+            patch.object(providers, "request", side_effect=responses) as api,
+            redirect_stdout(output),
+        ):
+            providers.setup()
+        self.assertNotIn(self.profile["key"], output.getvalue())
+        return api
+
+    def test_discovery_follows_encoded_cursors_and_keeps_claude_headers(self):
+        profile = dict(self.profile, url=providers.PRESETS["claude"])
+        first = dict(data=[None, {}, {"id": "z"}], has_more=True, last_id="z/+&")
+        last = dict(data=[{"id": "z"}, {"id": "a"}, {"id": "bad\n"}], has_more=False)
+        with patch.object(providers.urllib.request, "build_opener") as opener:
+            receive = opener.return_value.open
+            receive.return_value.__enter__.return_value.read.side_effect = [
+                json.dumps(page).encode() for page in (first, last)
+            ]
+            self.assertEqual(providers.discover(profile), ["a", "z"])
+        requests = [call.args[0] for call in receive.call_args_list]
+        self.assertEqual([req.full_url for req in requests], [
+            profile["url"] + "/models", profile["url"] + "/models?after_id=z%2F%2B%26"
+        ])
+        for req in requests:
+            self.assertEqual(req.get_header("X-api-key"), profile["key"])
+            self.assertEqual(req.get_header("Anthropic-version"), "2023-06-01")
+            self.assertFalse(req.has_header("Authorization"))
+
+    def test_discovery_never_saves_a_partial_or_looping_list(self):
+        page = dict(data=[{"id": "a"}], nextPageToken="next")
+        with patch.object(providers, "request", return_value=page) as api:
+            with self.assertRaises(ValueError):
+                providers.discover(self.profile)
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual(api.call_args.args[1], "/models?pageToken=next")
+        with patch.object(providers, "request", return_value=dict(page, has_more=True)):
+            with self.assertRaises(ValueError):
+                providers.discover(self.profile)
+
+    def test_empty_catalog_allows_manual_numeric_id_and_preserves_cache(self):
+        providers.save(self.config)
+        probe = {"choices": [{"message": {"content": "OK"}}]}
+        api = self.wizard(["6", self.url, "demo", "123", "y"], [{"data": []}, probe])
+        self.assertEqual(api.call_args.args[2]["model"], "123")
+        self.assertEqual(api.call_args.args[0]["key"], self.profile["key"])
+        self.assertEqual(providers.catalog(), dict(
+            active="demo:123", models=["demo:123", "demo:a", "demo:b"]
+        ))
+
+    def test_wrong_key_cancel_and_endpoint_collision_preserve_original_file(self):
+        providers.save(self.config)
+        original = self.path.read_bytes()
+        inputs = ["6", self.url, "demo", "other"]
+        with self.assertRaisesRegex(ValueError, "probe failed"):
+            self.wizard(inputs + ["y"], [PermissionError(), PermissionError()], "wrong")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.wizard(inputs + ["n"], [TimeoutError()])
+        self.assertEqual(self.path.read_bytes(), original)
+        with self.assertRaisesRegex(providers.SetupError, "another endpoint"):
+            self.wizard(["6", "https://other.example/v1", "demo"], [])
+        self.assertEqual(self.path.read_bytes(), original)

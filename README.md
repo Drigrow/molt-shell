@@ -59,8 +59,8 @@ Deletion, script activation and automatic publishing require confirmation. Type 
 
 Run `./setup.sh` in a terminal and choose OpenAI, Claude, Gemini, Grok, OpenRouter or OpenAI-compatible. Press Enter to keep the current settings (local mode on a new install). For unattended installs use `./setup.sh --non-interactive`.
 
-1. For a custom endpoint, enter the full base URL including its version prefix and a unique profile name. Use HTTPS or HTTP on loopback.
-2. Enter your API key at the hidden prompt. The wizard requests `/models`. Filter by substring, then select a number. If discovery fails, type a model ID directly.
+1. For a custom endpoint, enter the full base URL including its version prefix. Use HTTPS or HTTP on loopback. Give each endpoint a distinct profile name. You can reuse a name only for the same URL.
+2. Enter your API key at the hidden prompt. The wizard requests `/models` and follows up to 20 pages using `after_id` or `pageToken`. Filter by substring, then select a number. If discovery fails or returns no models, enter an ID manually. With the same URL and key, this keeps previously cached IDs.
 3. Confirm a short, potentially billable Chat Completions probe. Successful probes save the selection. Run setup again to add another provider or refresh its list.
 
 The admin command bar handles these commands locally, even if the current model is offline:
