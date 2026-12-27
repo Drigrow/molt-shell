@@ -113,3 +113,98 @@ class PostEdits(SiteTest):
         self.assertEqual(current["posts"][0]["body"], "First\nEdited")
         self.assertEqual(current["jobs"][0]["digest"], "digest")
         self.assertEqual(current["jobs"][0]["last"], task["last"] + 60)
+
+
+class ModelEdits(SiteTest):
+    def plan_for(self, *actions):
+        response = dict(reply="完成", actions=actions, from_model=False)
+        return patch.object(agent, "complete", return_value=json.dumps(response))
+
+    def test_planner_receives_counts_and_can_edit_layout_and_one_line_atomically(self):
+        agent.ask("draft Other|Hidden content")
+        agent.ask("draft Log|First\r\n\r\nSecond\n\nLast")
+        before = self.state()
+        post, other = before["posts"]
+        with (
+            patch.dict(os.environ, MOLT_API="https://example.org/v1"),
+            self.plan_for(
+                dict(op="theme", set=dict(name="Works", x=50)),
+                dict(op="post", id=post["id"], paragraph=2, text="Middle"),
+                dict(op="post", id=post["id"], title="New"),
+            ) as model,
+        ):
+            agent.ask("Change the site name to Works, change Log paragraph 2 to Middle and rename it New")
+            data = json.loads(model.call_args.args[1])
+            self.assertEqual([p["paragraphs"] for p in data["context"]["posts"]], [3, 1])
+            self.assertFalse(any("body" in p for p in data["context"]["posts"]))
+            self.assertNotIn("Hidden content", model.call_args.args[1])
+            self.assertEqual(self.state()["theme"]["name"], "Works")
+            self.assertEqual(self.state()["posts"], [
+                dict(post, title="New", body="First\r\n\r\nMiddle\n\nLast"), other
+            ])
+            agent.ask("undo")
+            self.assertEqual(self.state(), before)
+            model.assert_called_once()
+
+    def test_ambiguous_or_mismatched_ids_reject_the_entire_batch(self):
+        agent.ask("draft Log|First")
+        agent.ask("draft Log|Second")
+        before = self.state()
+        first, second = before["posts"]
+        with (
+            patch.dict(os.environ, MOLT_API="https://example.org/v1"),
+            self.plan_for(
+                dict(op="theme", set=dict(name="Wrong")),
+                dict(op="post", id=first["id"], paragraph=1, text="New"),
+            ),
+        ):
+            for command in ("Update Log", "Change it", "Change #" + second["id"]):
+                with self.assertRaisesRegex(ValueError, "#ID"):
+                    agent.ask(command, "en")
+                self.assertEqual(before, self.state())
+            agent.ask("Change #" + first["id"])
+            self.assertEqual(self.state()["posts"], [dict(first, body="New"), second])
+
+    def test_full_replacement_and_publication_wait_for_confirmation(self):
+        agent.ask("draft Log|First\nSecond\nLast")
+        before = self.state()
+        post = before["posts"][0]
+        request = self.start_web()
+        with (
+            patch.dict(os.environ, MOLT_API="https://example.org/v1"),
+            self.plan_for(
+                dict(op="theme", set=dict(x=20)),
+                dict(op="post", id=post["id"], body="Fragment", published=True),
+            ) as model,
+        ):
+            answer = agent.ask("只改 Log 第二段")
+            self.assertIn("替换全文", answer)
+            self.assertIn("公开文章", answer)
+            self.assertIn(post["id"], answer)
+            self.assertEqual(self.state(), before)
+            self.assertEqual(json.loads(request("/feed")[1])["posts"], [])
+            self.confirm(answer)
+            self.assertEqual(self.state()["theme"]["x"], 20)
+            self.assertEqual(json.loads(request("/feed")[1])["posts"][0]["body"], "Fragment")
+            agent.ask("undo")
+            self.assertEqual(self.state(), before)
+            self.assertEqual(json.loads(request("/feed")[1])["posts"], [])
+            model.assert_called_once()
+
+    def test_model_cannot_clear_body_or_publish_on_invalid_batch(self):
+        agent.ask("draft Log|First\nLast")
+        before = self.state()
+        post_id = before["posts"][0]["id"]
+        with patch.dict(os.environ, MOLT_API="https://example.org/v1"):
+            for action in (
+                dict(op="post", id=post_id, body=" "),
+                dict(op="post", title="Missing body"),
+                dict(op="post", title="Log", body="Duplicate"),
+                dict(op="post", id=post_id, text="Oops", paragraph=3),
+                dict(op="post", id=post_id, text="Oops", paragraph=1, published=True),
+            ):
+                with self.plan_for(dict(op="post", id=post_id, published=True), action):
+                    with self.assertRaises(ValueError):
+                        agent.ask("调整 Log 内容")
+                self.assertFalse(agent.pending)
+                self.assertEqual(self.state(), before)

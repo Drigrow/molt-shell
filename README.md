@@ -53,7 +53,7 @@ Enter one command at a time. Both English and [Chinese](README.zh-CN.md) command
 
 A watched page produces a post with the same name as its job. Use `delete-job Example` to stop watching and keep the post. Use `delete-post Example` to remove the post and disable automatic publication. Future changes become drafts. For duplicate names, use the ID shown on the admin page, for example `delete #a1b2c3d4e5`.
 
-Deletion, script activation and automatic publishing require confirmation. Type the displayed command, such as `confirm abc123`, within 120 seconds. A restart, state change or new confirmation request invalidates the code. Confirmation applies to the entire batch.
+Deletion, script activation and automatic publishing require confirmation. So do model proposals to publish a new post or draft, or replace an existing body in full. Type the displayed command, such as `confirm abc123`, within 120 seconds. A restart, state change or new confirmation request invalidates the code. Confirmation applies to the entire batch.
 
 **Undo** restores the state before the last agent change, including reverting subsequent scheduler updates. It pauses every job. Use recovery for older snapshots.
 
@@ -62,6 +62,8 @@ Deletion, script activation and automatic publishing require confirmation. Type 
 Use `paragraph Log|2|New text` for a literal replacement. With a model connected, try `revise Log|2|Make it more concise`. Only the selected paragraph and your instruction go into this model request. It cannot rename, publish or run other actions. The first nonblank line is paragraph 1. Blank lines and the rest of the post stay intact.
 
 Use an exact title or `#ID`. Duplicate titles need an ID. Structured draft, edit, paragraph, rename and publish commands stay local even with a model connected. `publish Log` publishes the existing post. Use `post Log|Body` to create a new public post.
+
+For free-form edits, name a single post or give each target's `#ID`. The model gets paragraph counts. For example, ask “Move the bar to the left and replace paragraph 2 of Log with ‘The ferry arrived at noon.’” An invalid action cancels the entire batch, including layout changes.
 
 ## Connect a model
 

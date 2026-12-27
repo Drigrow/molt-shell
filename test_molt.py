@@ -237,7 +237,12 @@ class App(SiteTest):
             MOLT_KEY="",
             no_proxy="127.0.0.1",
         ):
-            self.assertEqual(command(), "完成")
+            prompt = command()
+            self.assertIn("公开文章", prompt)
+            self.assertIn("3 个动作", prompt)
+            self.assertEqual(self.state()["theme"], store.DEFAULT)
+            self.assertEqual(json.loads(request("/feed")[1])["posts"], [])
+            self.confirm(prompt)
             path, payload = calls[0]
             self.assertEqual(path, "/v1/chat/completions")
             context = json.loads(payload["messages"][1]["content"])["context"]

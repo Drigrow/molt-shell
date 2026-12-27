@@ -15,10 +15,15 @@ PROMPT = """你是 molt 站点管理员，中文回答。输出唯一 JSON 对�
 动作示例（可以组合）：
 {"op":"theme","set":{"x":100,"y":100,"width":480,"accent":"#336699"}}
 {"op":"reset"}
-{"op":"post","title":"标题","body":"正文","published":true,"pinned":false}
+{"op":"post","title":"标题","body":"正文"}
+{"op":"post","id":"已有文章ID","paragraph":2,"text":"只替换第二段"}
+{"op":"post","id":"已有文章ID","title":"新标题"}
+{"op":"post","id":"已有文章ID","published":true}
 {"op":"job","name":"任务名","kind":"fetch","source":"https://example.org","schedule":30,"active":true}
 {"op":"delete","id":"已有ID"}
-同名任务和内容按类型和 id 区分，删除目标不明确时先询问。删除任务保留已有内容，删除内容保留任务但关闭其自动公开。
+新建文章默认草稿，只有明确要求公开时才设置 published=true。修改已有文章必须带 id，只写变化字段。改标题不要传 body。仅在用户要求替换全文并提供完整新文时才更新 body。
+paragraphs 是非空行数。按段替换从 1 计数，单次改段只传 op、id、paragraph、text，其他修改分动作。你看不到已有正文，需要原文来润色时请提示输入「润色 标题|段号|要求」或 revise Title|N|instruction，不要猜测原文。
+同名文章须让用户提供 #编号。任何目标不明确时先询问，actions 留空。删除任务保留已有内容，删除内容保留任务但关闭其自动公开。
 post/job 带 id 则仅更新指定字段，否则创建。job.kind 为 fetch 网页、search 搜索词、script 本地脚本别名。
 用户用自然语言描述时间时，直接转换成 schedule，不要求用户编写 cron。按服务器本地时间，日历规则优先用五段 cron（分 时 日 月 星期），例如每周一三五早上八点半为 "30 8 * * 1,3,5"，每月1日9点为 "0 9 1 * *"。
 固定间隔用正整数分钟，不限一天，例如每隔三天用 4320，首次在下次检查执行。不要用 */3 日期模拟连续三天间隔。明确要求秒级、一次性或无法准确表示的规则时，说明限制并返回空 actions。时间有歧义先询问。回复中说明实际时间规则和服务器时区。暂停用active=false。自动发布用autoPublish=true，否则默认为草稿。可选 instruction 字符串用于网页或搜索结果变化后的摘要或筛选要求，留空展示原文。搜索任务只填写查询词，服务端自动选择 Exa 或 SearXNG，不要索取密钥。不能添加任意命令。
@@ -132,12 +137,19 @@ def plan(command, state):
             jobs=state["jobs"],
             scripts=list(SCRIPTS),
             search_available=search_enabled(),
-            posts=[{k: v for k, v in p.items() if k != "body"} for p in state["posts"]],
+            posts=[
+                dict(id=p["id"], title=p["title"], stamp=p["stamp"], job=p.get("job"),
+                     published=p["published"], pinned=p["pinned"], paragraphs=len(paragraphs(p["body"])))
+                for p in state["posts"]
+            ],
         )
-        return model_json(
+        result = model_json(
             PROMPT.replace("中文回答", "用英语回答") if EN.get() else PROMPT,
             dict(context=context, command=command),
         )
+        if isinstance(result, dict):
+            result["from_model"] = True
+        return result
     return local(canonical, state)
 
 
@@ -457,6 +469,49 @@ def apply(state, actions):
     return s, confirm
 
 
+def model_post_checks(command, state, updated, actions):
+    """Check targets against the original snapshot and exposure against the final one."""
+    old = {p["id"]: p for p in state["posts"]}
+    refs = set(re.findall(r"#([0-9a-f]{10})(?![a-zA-Z0-9_])", command))
+    titles = {p["title"] for p in old.values()}
+    named = {p["id"] for p in old.values() if p["title"] in command}
+    full_edits = set()
+    for action in actions:
+        if action["op"] not in ("post", "delete"):
+            continue
+        if "id" not in action:
+            if not action.get("body", "").strip() or action["title"] in titles:
+                raise ValueError(tr("新文章需要正文和独立标题，修改已有文章请指定编号",
+                                    "New posts need a body and distinct title. Use #ID to edit."))
+            titles.add(action["title"])
+            continue
+        post = old.get(action["id"])
+        if not post:
+            continue  # Job deletion
+        # A title can be part of a longer title. Never guess which match was meant.
+        identified = post["id"] in refs if refs else named == {post["id"]}
+        if not identified:
+            raise ValueError(tr("文章目标不明确，请用完整标题或 #编号 指定，同名时必须用编号",
+                                "Specify the post title or #ID. Duplicate titles require #ID."))
+        if "body" in action:
+            full_edits.add(post["id"])
+
+    checks = []
+    for post in updated["posts"]:
+        prior = old.get(post["id"])
+        label = f"“{post['title']}”"
+        if prior:
+            label += " #" + post["id"]
+        if post["id"] in full_edits and post["body"] != prior["body"]:
+            if not post["body"].strip():
+                raise ValueError(tr("不允许模型清空正文", "The model cannot clear a post."))
+            sizes = f" ({len(prior['body'])} → {len(post['body'])})"
+            checks.append(tr("替换全文 ", "Replace entire body of ") + label + sizes)
+        if post["published"] and not (prior and prior["published"]):
+            checks.append(tr("公开文章 ", "Publish post ") + label)
+    return checks
+
+
 pending = {}
 
 
@@ -512,6 +567,8 @@ def _ask(c):
     if not result["actions"]:
         return reply
     new, checks = apply(state, result["actions"])
+    if result.get("from_model"):
+        checks.extend(model_post_checks(c, state, new, result["actions"]))
     with connection() as db:
         if read(db)[0] != rev:
             raise ValueError(tr("数据已更新，请重试", "State changed. Please retry."))
@@ -519,6 +576,9 @@ def _ask(c):
             token = secrets.token_hex(3)
             pending.clear()
             pending[token] = (time.time() + 120, rev, result["actions"])
+            count = len(result["actions"])
+            if count > 1:
+                checks.insert(0, tr(f"共 {count} 个动作", f"{count} actions in this batch"))
             if EN.get():
                 return ". ".join(checks) + f'. Type "confirm {token}" within 2 minutes to apply all actions.'
             return (
