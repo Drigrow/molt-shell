@@ -136,3 +136,25 @@ test("English override localizes the composer without translating posts", async 
   assert.match(nodes.input.placeholder, /change/);
   assert.equal(nodes["#posts"].children[0].children[2].textContent, "正文");
 });
+
+test("model changes and configuration recovery update the bar without a site edit", async () => {
+  const local = { ...state(1), mode: "本地", model: "local" };
+  const data = [
+    { ...local, mode: "模型", model: "demo:a" },
+    { ...local, mode: "模型", model: "demo:b" },
+    { ...local, modelError: "Check providers.json" },
+    local,
+  ];
+  const { nodes, poll } = await mount(() => response(data.shift()));
+  const mode = nodes["#mode"];
+  assert.equal(mode.title, "demo:a");
+  await poll();
+  assert.equal(mode.title, "demo:b");
+  await poll();
+  assert.match(mode.textContent, /配置异常/);
+  assert.match(mode.title, /providers\.json/);
+  assert.equal(nodes.form.hidden, false);
+  await poll();
+  assert.equal(mode.textContent, "本地模式");
+  assert.equal(mode.title, "local");
+});

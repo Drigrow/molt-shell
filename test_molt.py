@@ -738,3 +738,32 @@ class App(unittest.TestCase):
         self.assertEqual(providers.catalog()["active"], "openai:b-chat")
         self.assertEqual(api.call_args_list[0].args[1], "/models")
         self.assertEqual(api.call_args_list[1].args[2]["model"], "b-chat")
+
+    def test_broken_profiles_keep_local_admin_and_recovery_available(self):
+        request = self.start_web()
+        path = providers.config_path()
+        raw = b'{"profiles":{"demo":{"key":"damaged-secret"'
+        path.write_bytes(raw)
+        headers = {"X-Molt": "1"}
+        with patch.object(providers, "request") as api:
+            status, body = request("/state", "admin")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["model"], "local")
+            self.assertIn("modelError", json.loads(body))
+            self.assertNotIn("damaged-secret", body)
+            self.assertNotIn("modelError", json.loads(request("/feed")[1]))
+            for data in (None, '{"model":"local"}'):
+                status, body = request("/models", "admin", data, **headers)
+                self.assertEqual(status, 503)
+                self.assertNotIn("damaged-secret", body)
+                self.assertIn("providers.json", json.loads(body)["error"])
+            self.assertIn("providers.json", agent.ask("模型列表"))
+            agent.ask("draft Test|Stored offline")
+            self.assertEqual(self.state()["posts"][0]["body"], "Stored offline")
+            for page in ("/shell", "/rescue"):
+                self.assertEqual(request(page, "shell")[0], 200)
+            self.assertEqual(path.read_bytes(), raw)
+            api.assert_not_called()
+        path.rename(path.with_suffix(".bak"))
+        self.assertNotIn("modelError", json.loads(request("/state", "admin")[1]))
+        self.assertEqual(request("/models", "admin")[0], 200)

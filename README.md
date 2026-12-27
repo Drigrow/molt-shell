@@ -71,6 +71,8 @@ The admin command bar handles these commands locally, even if the current model 
 
 Admin API: use HTTP Basic with `GET /models` to list IDs or `POST /models` with `X-Molt: 1` and JSON `{"model":"provider:model-id"}` to switch. Never send API keys through the bar. The wizard stores credentials in plaintext in `data/providers.json` (mode 0600, excluded from Git). Protect this file and back it up separately from the database. Profile changes are independent of site snapshots.
 
+If the profile file is unreadable or invalid, the admin page shows **Local · Check setup**. Local commands and recovery still work. Model calls stop, including calls to the `env` profile. Both `/models` methods return HTTP 503 and setup leaves the file untouched. Back up the file privately and repair it, or move it aside and run `./setup.sh` again. Moving it aside re-enables any model configured in `.env`. The server reads profiles on each request.
+
 **Manual configuration** remains available as the `env` profile. Wizard selections take precedence. When `env` is selected, restarting picks up changes to `MOLT_MODEL`. Removing `MOLT_API` returns that profile to local mode. Use a provider that supports `/chat/completions`. The startup script sources `.env` in a POSIX shell. Use trusted values, quote them with single quotes, and keep the file out of Git.
 
 ```sh

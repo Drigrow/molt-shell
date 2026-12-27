@@ -126,3 +126,41 @@ class Providers(unittest.TestCase):
         with patch.dict(os.environ, MOLT_API=self.url, MOLT_MODEL="now"):
             providers.select("local")
             self.assertEqual(providers.catalog()["active"], "local")
+
+    def test_corrupt_profiles_fail_closed_even_if_env_is_available(self):
+        malformed = [
+            b"{", b"\xff", b"null", b'{"profiles":{}}',
+            b'{"profiles":[],"active":null}',
+            b'{"profiles":{},"active":["missing","m"]}',
+            b'{"profiles":{"demo":null},"active":[]}',
+            b'{"profiles":{},"active":"env"}',
+        ]
+        for changes in (dict(key=None), dict(key="bad\nvalue"), dict(models="a"),
+                        dict(url="http://example.org"), dict(models=[{}])):
+            malformed.append(json.dumps(dict(
+                profiles={"demo": dict(self.profile, **changes)}, active=[]
+            )).encode())
+        with (
+            patch.dict(os.environ, MOLT_API=self.url, MOLT_MODEL="fallback"),
+            patch.object(providers, "request") as api,
+        ):
+            for raw in malformed:
+                with self.subTest(raw=raw):
+                    self.path.write_bytes(raw)
+                    self.assertEqual(providers.catalog()["active"], "local")
+                    self.assertIn("error", providers.catalog())
+                    with self.assertRaises(providers.ConfigError):
+                        providers.select("local")
+                    with self.assertRaises(providers.ConfigError):
+                        self.wizard(["1"], [])
+                    self.assertEqual(self.path.read_bytes(), raw)
+            api.assert_not_called()
+
+    def test_settings_replaced_during_probe_are_not_overwritten(self):
+        providers.save(self.config)
+        updated = dict(self.config, active=[])
+        with patch.object(providers, "chat", side_effect=lambda *_: providers.save(updated)):
+            with self.assertRaisesRegex(providers.ConfigError, "settings changed"):
+                providers.select("demo:b")
+        self.assertEqual(json.loads(self.path.read_bytes()), updated)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])

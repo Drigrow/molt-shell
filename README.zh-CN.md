@@ -74,6 +74,8 @@ Python 3.9+ · SQLite · 原生 HTML / CSS / JS。运行时只用标准库。单
 
 管理员接口使用 HTTP Basic。用 `GET /models` 查看列表，或用 `POST /models` 携带 `X-Molt: 1` 和 JSON `{"model":"provider:model-id"}` 切换。不要把密钥发到对话框。凭据以明文保存在 `data/providers.json`（权限 0600，Git 已忽略），请与数据库分开备份。回滚站点快照不影响模型配置。
 
+配置文件无法读取或内容无效时，管理页会显示「本地 · 配置异常」。本地指令和救援页仍可用，所有模型调用暂停，包括 `env`。两种 `/models` 请求都返回 HTTP 503，向导不会覆盖原文件。请先私下备份并修复文件，或移走原文件后重新运行 `./setup.sh`。移走文件会重新启用 `.env` 中已配置的模型。服务在每次请求时读取配置。
+
 仍可手动配置 `env` 服务，向导选择优先。选用 `env` 时，重启后会跟随 `.env` 中的最新 `MOLT_MODEL`，移除 `MOLT_API` 会回到本地模式。该文件由 POSIX shell 加载，只填写可信配置，用单引号包住值。不要提交 `.env`。
 
 ```sh

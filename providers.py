@@ -20,21 +20,76 @@ PRESETS = {
     "compatible": "",
 }
 LOCK = threading.RLock()
+CONFIG_ERROR = "Cannot load providers.json. Using local mode. Back up and repair the file."
 
 
 class SetupError(ValueError):
     """A setup instruction safe to display without exposing provider responses."""
 
 
+class ConfigError(SetupError):
+    """An unreadable or changed file must not be overwritten."""
+
+
 def config_path():
     return store.DB.parent / "providers.json"
 
 
+def valid_url(url):
+    if not isinstance(url, str) or not url.isprintable() or any(c.isspace() for c in url):
+        return False
+    u = urlsplit(url)
+    if not u.hostname or u.username is not None or u.query or u.fragment:
+        return False
+    return u.scheme == "https" or (
+        u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1")
+    )
+
+
+def valid_id(value):
+    return isinstance(value, str) and value.isprintable() and bool(value) and value == value.strip()
+
+
+def valid_config(data):
+    if not isinstance(data, dict) or "active" not in data or not isinstance(data.get("profiles"), dict):
+        return False
+    profiles = data["profiles"]
+    for name, profile in profiles.items():
+        if name in ("env", "local") or not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+            return False
+        if not isinstance(profile, dict) or not valid_url(profile.get("url")):
+            return False
+        key, models = profile.get("key"), profile.get("models")
+        if not isinstance(key, str) or not key.isprintable():
+            return False
+        if not isinstance(models, list) or not all(valid_id(model) for model in models):
+            return False
+    active = data["active"]
+    if active is None or active == []:
+        return True
+    if not isinstance(active, list) or len(active) != 2 or not all(isinstance(v, str) for v in active):
+        return False
+    name, model = active
+    return name == "env" or (name in profiles and model in profiles[name]["models"])
+
+
+def revision(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 def load():
     try:
-        data = json.loads(config_path().read_text(encoding="utf8"))
+        with config_path().open(encoding="utf8") as f:
+            data = json.load(f)
+            version = revision(os.fstat(f.fileno()))
+        if not valid_config(data):
+            raise ValueError
     except FileNotFoundError:
         data = {"profiles": {}, "active": None}
+        version = None
+    except (OSError, ValueError, RecursionError):
+        # Never route a command to a different provider on config failure.
+        return dict(profiles={}, active=[], error=CONFIG_ERROR)
     # Older versions pinned the env model ID even after .env changed.
     if data["active"] and data["active"][0] == "env":
         data["active"] = None
@@ -46,10 +101,12 @@ def load():
         )
         if data["active"] is None:
             data["active"] = ["env", model]
-    return data
+    return dict(profiles=data["profiles"], active=data["active"], version=version)
 
 
 def save(data):
+    if data.get("error"):
+        raise ConfigError(CONFIG_ERROR)
     path = config_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     profiles = {k: v for k, v in data["profiles"].items() if k != "env"}
@@ -60,6 +117,14 @@ def save(data):
         try:
             json.dump(dict(profiles=profiles, active=active), f)
             f.flush()
+            # Setup and the HTTP server can be running in different processes.
+            if "version" in data:
+                try:
+                    current = revision(path.stat())
+                except FileNotFoundError:
+                    current = None
+                if current != data["version"]:
+                    raise ConfigError("Model settings changed. Retry with the current configuration.")
             os.replace(f.name, path)
         finally:
             if os.path.exists(f.name):
@@ -82,10 +147,6 @@ def request(profile, path, payload=None):
     req = urllib.request.Request(profile["url"] + path, body, headers)
     with urllib.request.build_opener(NoRedirect).open(req, timeout=45) as res:
         return json.loads(res.read(8 * 1024 * 1024))
-
-
-def valid_id(value):
-    return isinstance(value, str) and value.isprintable() and bool(value.strip()) and value == value.strip()
 
 
 def discover(profile):
@@ -137,6 +198,8 @@ def complete(system, message):
 
 def catalog(data=None):
     data = load() if data is None else data
+    if data.get("error"):
+        return dict(active="local", models=[], error=CONFIG_ERROR)
     return dict(active=":".join(data["active"] or ["local"]),
                 models=[name + ":" + model for name, p in data["profiles"].items()
                         for model in p["models"]])
@@ -165,6 +228,8 @@ def select(target, data=None):
     target = target.strip()
     with LOCK:
         data = load() if data is None else data
+        if data.get("error"):
+            raise ConfigError(CONFIG_ERROR)
         if target == "local":
             data["active"] = []
         else:
@@ -183,6 +248,8 @@ def command(text, english):
         text = "switch to local"
     if text.lower() in ("models", "模型列表", "查看模型", "当前模型"):
         info = catalog()
+        if info.get("error"):
+            return CONFIG_ERROR if english else "模型配置异常，已使用本地模式。请备份并修复 providers.json。"
         title = "Current: " if english else "当前模型："
         return title + info["active"] + "\n" + "\n".join(info["models"])
     match = (
@@ -216,12 +283,11 @@ def setup():
         name = input("Profile name [compatible]: ").strip() or "compatible"
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name in set(names[:-1]) | {"env", "local"}:
             raise ValueError("Choose a distinct profile name")
-    u = urlsplit(url)
-    if not u.hostname or u.username is not None or u.query or u.fragment or not (
-        u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1"))
-    ):
-        raise ValueError("Use HTTPS or a loopback URL")
+    if not valid_url(url):
+        raise SetupError("Use HTTPS or a loopback URL")
     data = load()
+    if data.get("error"):
+        raise ConfigError(CONFIG_ERROR)
     old = data["profiles"].get(name, {})
     if old and old["url"] != url:
         raise SetupError("Profile already uses another endpoint. Choose a different profile name.")

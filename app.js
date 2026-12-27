@@ -76,7 +76,6 @@ function render(s) {
     form.classList.toggle("high", t.y < 50);
     form.hidden = false;
     input.placeholder = en && t.hint === "告诉我，想改什么？" ? "What would you like to change?" : t.hint;
-    $("#mode").textContent = tr(s.mode + "模式", s.mode === "模型" ? "Model" : "Local");
   }
   const posts = $("#posts"),
     tasks = $("#tasks");
@@ -178,7 +177,15 @@ async function sync(force = false) {
     if (!res.ok) throw Error();
     const data = await res.json();
     if (request !== loading) return;
-    if (admin) $("#mode").title = data.model || "";
+    if (admin) {
+      const mode = $("#mode");
+      mode.textContent = data.modelError
+        ? tr("本地 · 配置异常", "Local · Check setup")
+        : tr(data.mode + "模式", data.mode === "模型" ? "Model" : "Local");
+      mode.title = data.modelError
+        ? tr("请备份并修复 providers.json。", data.modelError)
+        : data.model || "";
+    }
     if (data.rev !== version || (admin && data.model !== form.currentModel)) {
       form.currentModel = data.model;
       render(data);
