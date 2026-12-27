@@ -1,60 +1,63 @@
 # molt
 
-一个只用文字指令管理的轻量信息站。告诉它去哪里找信息、多久看一次、哪些内容可以公开，也可以让它把自己的输入框挪到右上角。
+**English** · [简体中文](README.zh-CN.md)
 
-Python 3.9+ · SQLite · 原生 HTML / CSS / JS。运行时只用标准库。单管理员、单服务进程，适合个人部署。
+molt is a self-hosted feed you manage from one command bar. Ask it to watch a page, publish a draft, or move the command bar itself. Visitors see only the posts you publish. If a layout change makes the bar hard to reach, open [the recovery page](#recovery).
 
-## 快速开始
+Built for one administrator and a single server process. Python 3.9+, SQLite, and plain HTML, CSS and JavaScript. No build step or third-party Python packages required.
 
-在 macOS 或 Linux 上准备含 sqlite3、ssl 的 Python 3 和系统 CA 证书。推荐使用仍受维护的 Python 版本。
+## Quick start
+
+On macOS or Linux, use a maintained Python release with `sqlite3`, `ssl`, and system CA certificates.
 
 ```sh
+git clone https://github.com/Drigrow/molt-shell.git
+cd molt-shell
 ./setup.sh
-# 在本机查看 .env 中生成的两个密码
 ./run.sh
 ```
 
-重复运行 setup 保留已有 .env。默认监听 127.0.0.1:8787。浏览器使用 HTTP Basic 登录。
+Setup creates two passwords in `.env` and preserves the file on subsequent runs. Open it locally to find your credentials. The server listens on `127.0.0.1:8787` by default and uses HTTP Basic authentication.
 
-| 地址 | 用户名 | 用途 |
+| Page | Username | Password |
 | --- | --- | --- |
-| [管理首页](http://127.0.0.1:8787/) | admin | 密码为 MOLT_PASSWORD，只有一个指令框 |
-| [公开站](http://127.0.0.1:8787/board) | 无 | 展示已发布内容，每 5 秒刷新数据 |
-| [/shell](http://127.0.0.1:8787/shell) · [/rescue](http://127.0.0.1:8787/rescue) · [/recovery](http://127.0.0.1:8787/recovery) | shell | 密码为 MOLT_RESCUE，独立救援页 |
+| [Admin](http://127.0.0.1:8787/) | `admin` | `MOLT_PASSWORD` |
+| [Public feed](http://127.0.0.1:8787/board) | None | None |
+| [Recovery](http://127.0.0.1:8787/shell) | `shell` | `MOLT_RESCUE` |
 
-同一浏览器缓存了另一账号时，用隐私窗口打开救援页。快捷键 ⌘K / Ctrl K 聚焦，Esc 收起回复。停止服务用 Ctrl C。
+The interface follows your browser's preferred language. Chinese locales get Chinese, all others get English. Append `?lang=en` or `?lang=zh` to any page to override it for that visit. Posts, job names, and custom prompts stay as written.
 
-## 先试本地模式
+Press **⌘ K** or **Ctrl K** to focus the bar and **Esc** to dismiss a reply. Stop the server with **Ctrl C**.
 
-不填模型配置即可使用以下固定句式，每次输入一行。命名尽量唯一，竖线分隔参数。
+## Local commands
 
-```text
-输入框移到右上角 宽 420 圆角 16 字号 16
-深色 三列
-浅色 列表
-恢复默认界面
-草稿 日志|第一版
-改稿 日志|第二版
-公开 日志
-置顶 日志
-取消置顶 日志
-下架 日志
-删除 日志
-发布 欢迎|Hello from molt
-监测 示例 https://example.org 30
-暂停 示例
-改周期 示例|15 8 * * *
-恢复 示例
-撤销
-```
+No API key needed. Try `post Hello|Welcome to molt` and open the public feed in another tab. It refreshes every five seconds.
 
-删除、启用脚本和新建自动公开任务时，在同一输入框回复提示中的确认码。确认有效期 120 秒，服务重启、版本变化或发起另一项确认后失效。撤销回到最近一次 Agent 操作前，包含之后的调度更新，所有任务会暂停。进一步回滚请用救援页。
+Enter one command at a time. Both English and [Chinese](README.zh-CN.md) commands work in either interface. Use a vertical bar to separate fields where shown.
 
-抓取生成的文章默认与任务同名。用「删除任务 示例」停止跟踪并保留已有文章，用「删除内容 示例」保留任务并关闭自动公开，下次来源变化只生成草稿。同名记录在管理页显示编号，可直接写「改稿 #编号|新正文」或「删除 #编号」，把 #编号 换成显示的值。监测也可直接指定五段 cron，例如「监测 示例 https://example.org 15 8 * * *」。
+| Goal | Command |
+| --- | --- |
+| Move and resize the bar | `bar top-right width 420 radius 16 size 16` |
+| Change the layout | `dark grid 3` or `light list` |
+| Restore the default layout | `reset` |
+| Save a draft | `draft Log\|First version` |
+| Edit a post | `edit Log\|Second version` |
+| Publish or withdraw it | `publish Log` or `unpublish Log` |
+| Pin or unpin it | `pin Log` or `unpin Log` |
+| Watch a page every 30 minutes | `watch Example https://example.org 30` |
+| Change the schedule to 08:15 daily | `schedule Example\|15 8 * * *` |
+| Pause or resume a job | `pause Example` or `resume Example` |
+| Undo the last change | `undo` |
 
-## 连接模型
+A watched page produces a post with the same name as its job. Use `delete-job Example` to stop watching and keep the post. Use `delete-post Example` to remove the post and disable automatic publication. Future changes become drafts. For duplicate names, use the ID shown on the admin page, for example `delete #a1b2c3d4e5`.
 
-在 .env 里修改下列值并重启。该文件由 POSIX shell 加载，只填写可信配置，用单引号包住值。不要提交 .env。
+Deletion, script activation and automatic publishing require confirmation. Type the displayed command, such as `confirm abc123`, within 120 seconds. A restart, state change or new confirmation request invalidates the code. Confirmation applies to the entire batch.
+
+**Undo** restores the state before the last agent change, including reverting subsequent scheduler updates. It pauses every job. Use recovery for older snapshots.
+
+## Connect a model
+
+For free-form instructions, edit `.env` and restart. Use a provider that supports `/chat/completions`. The startup script sources this file in a POSIX shell. Use trusted values, quote them with single quotes, and keep the file out of Git.
 
 ```sh
 MOLT_API='https://your-provider.example/v1'
@@ -62,65 +65,79 @@ MOLT_MODEL='your-model'
 MOLT_KEY='your-api-key'
 ```
 
-使用支持 /chat/completions 的兼容服务。启用后，除恢复默认界面、撤销和确认等控制指令外，普通输入由模型解析。每次请求独立，不保留聊天历史。示例：
+Try asking:
 
-- 把你自己移到右下角，宽 460，输入框改成深蓝色，页面改为米白色两栏，卡片圆角 8。
-- 每 20 分钟读取 https://example.org ，有变化时用两句中文概括，先保留草稿。
-- 把示例任务改到每天早上 8 点，之后有更新就自动公开。
-- 每 60 分钟搜索「开源数据库 release」，保留前几条消息和出处。
+- Move the bar to the bottom right. Make it navy, 460 pixels wide, and use two columns on an ivory background.
+- Check https://example.org every 20 minutes. Summarize changes in two sentences and save them as drafts.
+- Run the Example job at 8 am daily and publish future updates automatically.
 
-模型只生成白名单动作，服务端检查范围并整组写入。布局支持列表或 1–4 列网格、字体、颜色、间距、圆角、站名，输入框支持百分比位置、宽度、颜色、字号、圆角和提示语。窄屏自动单列。没有任意 HTML、CSS、JS 注入或源码改写接口。
+The model handles ordinary requests independently, without chat history. Reset, undo and confirmation stay local. The server validates every action before saving the batch. You can change colors, fonts, spacing, radii, the site name, list or grid layout (1–4 columns), and the bar's position, width, text size and placeholder. Narrow screens use one column. The agent cannot inject HTML, CSS or JavaScript or edit source files.
 
-模型服务会收到指令、主题、任务配置（含 URL）、脚本别名、文章标题和元数据。普通管理请求不发送文章正文。配置摘要指令时，变化的来源内容也会发给模型。避免在 URL、标题或指令里放密钥。外部材料仅用于生成纯文本摘要，无执行工具。自动公开前请评估来源可靠性。
+**Data sent to the provider** includes your command, theme, job settings and URLs, script aliases, post titles and metadata. Existing post bodies are excluded from routine management requests. If you request summaries, changed source material goes to the model in a separate text-only request without tools. Keep secrets out of commands, URLs and titles. Review sources before enabling automatic publication.
 
-## 搜索、抓取和本地 cron
+## Sources and scheduled jobs
 
-搜索需要配置可公开访问、支持 JSON 的 SearXNG 搜索端点，例如：
+For search, configure a public SearXNG endpoint with JSON output. Register local scripts as fixed argument lists. Both settings are optional.
 
 ```sh
 MOLT_SEARCH='https://search.example.org/search'
 MOLT_SCRIPTS='{"report":["/opt/molt-tools/report","--daily"]}'
 ```
 
-本地模式示例：
+Restart and try these local commands:
 
 ```text
-搜索 新消息|新发布 开源数据库|60
-脚本 每日汇总|report|0 8 * * *
+search Releases|open source database releases|60
+script Daily|report|0 8 * * *
+watch Example https://example.org 15 8 * * *
 ```
 
-- 间隔接受 1–1440 整数分钟，首次在下一次检查时执行。五段 cron 使用服务器本地时间，顺序为分、时、日、月、星期。支持数字、星号、范围和逗号列表，步长写成 `*/5` 或 `1-30/5`，周日为 0 或 7。错过的分钟不补跑。
-- 日期和星期都指定具体值时，任一命中即可。任一字段以星号开头时，两者都要命中。例如 `0 8 */1 * 1` 只在周一 8 点执行。旧快照中格式不合法的 cron 会自动暂停，用「改周期」修正后再恢复。
-- 改周期、暂停、恢复保留上次执行时间和来源摘要指纹。新间隔从上次执行算起，已经到期的任务会在下一轮执行。来源不变时保留改稿和公开状态。换来源、任务类型或摘要指令会重新读取。
-- 内置调度器每轮结束后等 10 秒，串行执行。耗时任务可能推迟下一轮。脚本仅可调用管理员登记的绝对路径和固定参数，不经 shell 解析，60 秒超时，丢弃标准输出和错误输出。请使用专用低权限账户，脚本本身不在沙箱内。
-- 想交给系统 cron 唤醒时，设置 MOLT_EXTERNAL_CRON=1 并重启，再用相同账户在 crontab 中添加下行。将路径替换为实际绝对路径。molt 只管理自己的任务，不改现有 crontab。
+- **Intervals** accept 1–1440 whole minutes. The first run is due at the next check. Pausing, resuming and rescheduling preserve the last run time and source hash. A new interval counts from the last run.
+- **Cron** uses server local time and five fields in this order — minute, hour, day of month, month, weekday. Use numbers, wildcards, lists, ranges and steps such as `*/5` or `1-30/5`. Sunday is 0 or 7. Missed minutes are skipped.
+- **Calendar rules** require either day field to match when both are restricted. If either starts with an asterisk, both must match. For example, `0 8 */1 * 1` runs only on Mondays at 08:00. Invalid legacy schedules pause automatically. Correct them with `schedule`, then use `resume`.
+- **Fetching** accepts public HTTP(S) URLs on ports 80 and 443. It reads up to 512 KiB of static text without running JavaScript. Search keeps the first six titles and URLs. Summaries use up to 10,000 characters. Generated posts display up to 1,800.
+- **Updates** replace one post per source, initially a draft by default. Unchanged material preserves edits and publication status. Changed material may overwrite edits. Changing the source, job type or summary instruction resets deduplication. Unpublishing a linked post disables automatic publication.
+- **Scripts** run by absolute path with fixed arguments, without shell expansion. Output is discarded. A successful run means exit code zero. Scripts time out after 60 seconds and run without sandboxing. Use a dedicated low-privilege account.
+
+The admin page shows job status and last run time. The limits are 32 jobs and 100 posts.
+
+### System cron
+
+The built-in scheduler runs jobs serially and waits ten seconds after each pass. Slow jobs can delay the next pass. To use system cron instead, set `MOLT_EXTERNAL_CRON=1`, restart, and add this line to the same user's crontab with the actual absolute path:
 
 ```cron
 * * * * * /opt/molt/run.sh --tick
 ```
 
-- 只抓取公开 HTTP(S) 地址的 80/443 端口，最多读取 512 KiB，解析静态文本，不能渲染 JS。搜索取前 6 条标题和网址。对提取结果做哈希去重，每个任务维护一条最新内容，默认草稿。摘要最多取前 10000 字符，最终展示最多 1800 字符。下架关联内容会关闭其自动公开。手动修改来源卡片可能被下一次变化覆盖。
-- 最多 32 个任务、100 条内容。查看任务状态和最近运行时间请打开管理首页。单次脚本运行成功只表示退出码为零。
+molt never edits the system crontab.
 
-## 救援与部署
+### Fake-IP proxies
 
-如果回滚时快照刚好被合并或淘汰，救援页会显示最新列表，原数据保持不变。若 .env 能正常加载但 MOLT_SCRIPTS 的 JSON 或参数格式有误，所有脚本停用，启动日志与救援页会提示修正并重启。改好配置后，原先启用的脚本任务会恢复调度。需要先阻止运行时，可在救援页暂停全部任务。
+By default, fetches reject addresses in `198.18.0.0/15`. Only for a trusted local Fake-IP proxy, set `MOLT_FAKEIP_HOSTS='example.org,www.example.org'` and restart. The exception requires an exact hostname, HTTPS on port 443 and a valid certificate. Redirects are checked at every hop. Leave this empty on a typical VPS.
 
-/shell、/rescue 和 /recovery 使用同一份独立服务端 HTML，无 JS、主题或模型依赖，没有命令行。恢复默认界面保留内容和任务，暂停全部任务不会终止已经启动的进程，回滚整个版本会暂停所有任务。SQLite 保留最近 50 份状态，连续调度写入合并。停服后备份 data/molt.sqlite 和 .env，分开保管。服务无法启动或数据库损坏时需要从主机恢复。
+## Recovery
 
-默认 HTTP 仅用于本机。远程管理推荐 SSH 端口转发，例如 ssh -L 8787:127.0.0.1:8787 user@host。公开部署时在前面放带 TLS、限流和请求超时的反向代理，只对外放行 /board、/feed、/style.css、/app.js。管理和救援路径留在内网。应用没有多租户隔离，建议在主机侧限制出站网络。
+[/shell](http://127.0.0.1:8787/shell), [/rescue](http://127.0.0.1:8787/rescue) and [/recovery](http://127.0.0.1:8787/recovery) serve the same independent HTML page. It needs no JavaScript, theme or model and offers no command shell. Use a private window if your browser cached admin credentials.
 
-## 开发与检查
+- **Reset layout** keeps posts and jobs.
+- **Pause all jobs** leaves already running processes alone.
+- **Restore a snapshot** rolls back the whole site and pauses all jobs. SQLite keeps the latest 50 states and combines consecutive scheduler writes. If a snapshot expires, the page refreshes the list without changing your data.
+
+If `.env` loads but the script registry is malformed, all scripts are disabled and a warning appears in the startup log and recovery page. Previously active jobs resume after you fix the configuration and restart. Pause them first if needed.
+
+Stop the service before backing up `data/molt.sqlite` and `.env`. Store them separately. If the server cannot start or the database is corrupt, restore from the host.
+
+## Deployment
+
+Use plain HTTP only on localhost. For remote administration, forward the port with `ssh -L 8787:127.0.0.1:8787 user@host`. For a public feed, put a reverse proxy with TLS, rate limits and request timeouts in front of molt. Expose only `/board`, `/feed`, `/style.css` and `/app.js`. Keep admin and recovery private. Restrict outbound traffic on the host. There is no tenant isolation.
+
+## Development
 
 ```sh
 python3 -B -m unittest -v
-# 可选，Node.js 18+，检查前端语法和交互
+# Optional frontend checks with Node.js 18+
 node --check app.js
 node --test test_app.js
 ```
 
-测试使用临时数据库和模拟模型，不调用付费 API，不修改系统计划任务。server.py 负责路由和调度，agent.py 负责解析与校验，jobs.py 负责来源和脚本，store.py 管理快照。静态文件直接由服务进程加载，无构建步骤。
-
-### 代理的 Fake-IP 模式
-
-如果 DNS 把公网域名解析到 198.18.0.0/15，默认抓取会拒绝该地址。仅当本机使用可信 Fake-IP 代理时，在 .env 中设置例如 `MOLT_FAKEIP_HOSTS='example.org,www.example.org'` 并重启。只允许列出的精确域名走该网段，要求 HTTPS 443 和有效证书，重定向逐跳检查。普通 VPS 保持为空。
+Tests use temporary databases and a simulated model. They require no paid API or crontab changes. Routes and scheduling live in `server.py`, command parsing and validation in `agent.py`, sources and scripts in `jobs.py`, and snapshots in `store.py`.
