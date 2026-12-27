@@ -60,7 +60,21 @@ Python 3.9+ · SQLite · 原生 HTML / CSS / JS。运行时只用标准库。单
 
 ## 连接模型
 
-在 .env 里修改下列值并重启。该文件由 POSIX shell 加载，只填写可信配置，用单引号包住值。不要提交 .env。
+在终端运行 `./setup.sh`，可选择 OpenAI、Claude、Gemini、Grok、OpenRouter 或 OpenAI 兼容服务。直接回车保留原配置，首次使用默认本地模式。无人值守安装用 `./setup.sh --non-interactive`。
+
+1. 自定义服务需要填含版本前缀的 Base URL 和独立配置名。使用 HTTPS，本机回环地址也支持 HTTP。
+2. 隐藏输入 API Key，自动读取 `/models`。输入关键词筛选后按编号选模型。服务不支持列出模型时可手填型号。
+3. 确认后发送一次可能计费的短对话，成功才保存。再次运行向导可以添加其他服务商或刷新列表。
+
+管理页输入框直接处理下列指令，即使当前模型不可用也能切换。
+
+- `模型列表` 显示当前模型和已缓存的型号。
+- `换成 provider:model-id 模型` 也支持唯一匹配的简称。切换时会向目标模型发送一次简短试连，可能产生费用。失败保留原选择，成功后新请求和后续摘要使用新服务商。
+- `切换到本地模式` 停用模型。依赖模型摘要的任务仍需要可用模型。
+
+管理员接口使用 HTTP Basic。用 `GET /models` 查看列表，或用 `POST /models` 携带 `X-Molt: 1` 和 JSON `{"model":"provider:model-id"}` 切换。不要把密钥发到对话框。凭据以明文保存在 `data/providers.json`（权限 0600，Git 已忽略），请与数据库分开备份。回滚站点快照不影响模型配置。
+
+仍可手动配置 `env` 服务，向导选择优先。在 .env 里修改下列值并重启。该文件由 POSIX shell 加载，只填写可信配置，用单引号包住值。不要提交 .env。
 
 ```sh
 MOLT_API='https://your-provider.example/v1'

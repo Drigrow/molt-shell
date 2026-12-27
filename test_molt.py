@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import agent
+import providers
 import jobs
 import server
 import store
@@ -692,3 +693,48 @@ class App(unittest.TestCase):
             jobs.search("news")
         with self.assertRaisesRegex(ValueError, "budget"):
             jobs.search("news")
+
+    def test_model_switch_and_failure(self):
+        profiles = {
+            name: dict(url="https://example.org/v1", key="hidden-key",
+                       models=["shared", name + "-chat"])
+            for name in ("claude", "gemini")
+        }
+        providers.save(dict(profiles=profiles, active=["claude", "shared"]))
+        request = self.start_web()
+        self.assertEqual(request("/models")[0], 401)
+        self.assertEqual(request("/models", "shell")[0], 401)
+        self.assertEqual(request("/models", "admin", "{}")[0], 403)
+        self.assertNotIn("hidden-key", request("/models", "admin")[1])
+        self.assertNotIn("model", json.loads(request("/feed")[1]))
+        self.assertIn("gemini-chat", agent.ask("模型列表"))
+        self.assertIsNone(providers.command("换成深色", False))
+        with patch.object(providers, "chat", return_value="OK") as chat:
+            with self.assertRaises(ValueError):
+                agent.ask("换成 shared 模型")
+            chat.assert_not_called()
+            self.assertIn("gemini:gemini-chat", agent.ask("换成 gemini-chat 模型"))
+            self.assertEqual(providers.catalog()["active"], "gemini:gemini-chat")
+            chat.side_effect = TimeoutError
+            with self.assertRaises(ValueError):
+                agent.ask("switch to claude:shared")
+            self.assertEqual(providers.catalog()["active"], "gemini:gemini-chat")
+            code, _ = request("/models", "admin", '{"model":"local"}', **{"X-Molt":"1"})
+            self.assertEqual(code, 200)
+            self.assertEqual(providers.catalog()["active"], "local")
+        self.assertEqual(providers.config_path().stat().st_mode & 0o777, 0o600)
+
+    def test_provider_wizard(self):
+        with (
+            patch.object(providers.sys.stdin, "isatty", return_value=True),
+            patch("builtins.input", side_effect=["1", "chat", "1", "y"]),
+            patch.object(providers.getpass, "getpass", return_value="fake"),
+            patch.object(providers, "request", side_effect=[
+                {"data": [{"id": "a-image"}, {"id": "b-chat"}]},
+                {"choices": [{"message": {"content": "OK"}}]},
+            ]) as api,
+        ):
+            providers.setup()
+        self.assertEqual(providers.catalog()["active"], "openai:b-chat")
+        self.assertEqual(api.call_args_list[0].args[1], "/models")
+        self.assertEqual(api.call_args_list[1].args[2]["model"], "b-chat")

@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 import time
-import urllib.request
+import providers
 
 from jobs import SCRIPTS, cron, search_enabled, target
 from store import DEFAULT, connection, pause_all, read, save
@@ -29,23 +29,7 @@ gap 4-50，size 13-24，font sans/serif/mono，name 站名。不要输出代码�
 
 
 def complete(system, message):
-    url = os.environ["MOLT_API"]
-    payload = dict(
-        model=os.environ["MOLT_MODEL"],
-        messages=[
-            dict(role="system", content=system),
-            dict(role="user", content=message),
-        ],
-    )
-    headers = {"Content-Type": "application/json"}
-    if os.getenv("MOLT_KEY"):
-        headers["Authorization"] = "Bearer " + os.environ["MOLT_KEY"]
-    req = urllib.request.Request(
-        url.rstrip("/") + "/chat/completions", json.dumps(payload).encode(), headers
-    )
-    with urllib.request.urlopen(req, timeout=45) as response:
-        output = json.load(response)["choices"][0]["message"]["content"]
-    return string(output, 16000)
+    return string(providers.complete(system, message), 16000)
 
 
 def summarize(instruction, body):
@@ -93,8 +77,7 @@ def local_alias(command):
 def plan(command, state):
     if command in ("恢复默认界面", "重置界面"):
         return {"reply": tr("已恢复默认界面", "Layout restored."), "actions": [{"op": "reset"}]}
-    url = os.getenv("MOLT_API", "")
-    if url:
+    if providers.load()["active"]:
         context = dict(
             server_time=time.strftime("%Y-%m-%d %H:%M:%S %Z %z"),
             theme=state["theme"],
@@ -394,7 +377,7 @@ def apply(state, actions):
         else:
             if type(j["schedule"]) is not int or j["schedule"] < 1:
                 raise ValueError(tr("间隔必须为正整数分钟", "Use a positive whole number of minutes."))
-        if string(j["instruction"], 600) and not os.getenv("MOLT_API"):
+        if string(j["instruction"], 600) and not providers.load()["active"]:
             raise ValueError("摘要需要模型")
         if j["autoPublish"] and not a.get("id"):
             confirm.append(tr("自动公开 ", "Auto-publish ") + j["name"])
@@ -425,6 +408,9 @@ def ask(c, lang="zh"):
 
 def _ask(c):
     c = string(c, 4000).strip()
+    result = providers.command(c, EN.get())
+    if result is not None:
+        return result
     c = {"reset": "恢复默认界面", "undo": "撤销"}.get(c.lower(), c)
     if c.lower().startswith("confirm "):
         c = "确认 " + c[8:].strip()

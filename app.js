@@ -178,7 +178,9 @@ async function sync(force = false) {
     if (!res.ok) throw Error();
     const data = await res.json();
     if (request !== loading) return;
-    if (data.rev !== version) {
+    if (admin) $("#mode").title = data.model || "";
+    if (data.rev !== version || (admin && data.model !== form.currentModel)) {
+      form.currentModel = data.model;
       render(data);
       version = data.rev;
     }

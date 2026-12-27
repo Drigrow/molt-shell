@@ -16,4 +16,10 @@ PY
   echo '已生成 .env，两个密码请在本机查看。'
 fi
 chmod 600 .env
+if [ -t 0 ] && [ "${1:-}" != "--non-interactive" ]; then
+  set -a
+  . ./.env
+  set +a
+  python3 -B providers.py
+fi
 echo '启动 ./run.sh | 默认 http://127.0.0.1:8787/ | 救援 /shell'

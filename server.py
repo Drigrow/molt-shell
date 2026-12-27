@@ -1,4 +1,5 @@
 import base64
+import providers
 import datetime
 import html
 import json
@@ -204,6 +205,7 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return True
         self.send_response(401)
+        self.send_header("Content-Length", "0")
         self.send_header("WWW-Authenticate", f'Basic realm="molt {user}"')
         self.end_headers()
         return False
@@ -224,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.recovery_path():
             return self.send(rescue(lang=self.language()))
+        if path == "/models":
+            return self.send(json.dumps(providers.catalog()), "application/json")
         if path == "/":
             return self.send((ROOT / "index.html").read_bytes())
         if path in ("/state", "/feed"):
@@ -251,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 }
             else:
-                s["mode"] = "模型" if os.getenv("MOLT_API") else "本地"
+                s["model"] = providers.catalog()["active"]
+                s["mode"] = "模型" if s["model"] != "local" else "本地"
             return self.send(json.dumps(dict(s, rev=rev)), "application/json")
         self.send_error(404)
 
@@ -285,12 +290,18 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         if self.recovery_path():
             return self.submit_rescue(raw)
-        if self.path != "/ask" or self.headers.get("X-molt") != "1":
+        if self.path not in ("/ask", "/models") or self.headers.get("X-molt") != "1":
             return self.send_error(403)
         error = False
         lang = self.language()
         try:
             payload = json.loads(raw)
+            if self.path == "/models":
+                try:
+                    active = providers.select(payload["model"])
+                except (ValueError, TypeError, KeyError):
+                    return self.send('{"error":"Model unavailable or ambiguous"}', "application/json", 400)
+                return self.send(json.dumps(dict(active=active)), "application/json")
             lang = payload.get("lang", lang)
             reply = ask(payload["command"], lang)
             WAKE.set()
