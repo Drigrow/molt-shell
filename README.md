@@ -86,7 +86,7 @@ Structured draft, edit, paragraph, rename and publish commands stay local even w
 
 Start a free-form command with `@` and a space, for example `@ Rename this post to Morning crossing`, to restrict the model to the marked article. It receives only your command and that post's metadata. To edit the site and posts together, omit the prefix.
 
-For free-form edits, name a single post or give each target's `#ID`. The model gets paragraph counts. For example, ask “Move the bar to the left and replace paragraph 2 of Log with ‘The ferry arrived at noon.’” An invalid action cancels the entire batch, including layout changes.
+For free-form edits, put the exact title in double quotes or separate it from surrounding words with spaces. For example, ask “Move the bar to the left and replace paragraph 2 of Log with ‘The ferry arrived at noon.’” The model gets paragraph counts. For multiple posts or ambiguous titles, give each target's `#ID`. An invalid action cancels the entire batch, including layout changes.
 
 ## Connect a model
 

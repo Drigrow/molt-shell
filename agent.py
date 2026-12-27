@@ -495,12 +495,29 @@ def apply(state, actions):
     return s, confirm
 
 
+def named_posts(command, posts):
+    """A model cannot use 'Log' to justify an edit requested for 'Login'."""
+    quoted = set()
+
+    def collect(match):
+        quoted.add(match[0][1:-1])
+        return " "
+
+    plain = re.sub(r'《[^》]*》|「[^」]*」|“[^”]*”|"[^"]*"', collect, command)
+    boundary = r"[\s,.:;!?，。；：！？、]"
+    return {
+        post["id"] for post in posts
+        if post["title"] in quoted
+        or re.search(rf"(?:^|{boundary}){re.escape(post['title'])}(?:$|{boundary})", plain)
+    }
+
+
 def model_post_checks(command, state, updated, actions, focus=None):
     """Check targets against the original snapshot and exposure against the final one."""
     old = {p["id"]: p for p in state["posts"]}
     refs = set(re.findall(r"#([0-9a-f]{10})(?![a-zA-Z0-9_])", command))
     titles = {p["title"] for p in old.values()}
-    named = {p["id"] for p in old.values() if p["title"] in command}
+    named = named_posts(command, old.values()) if not (refs or focus) else set()
     full_edits = set()
     for action in actions:
         if focus and (action["op"] != "post" or action.get("id") != focus):
@@ -519,8 +536,8 @@ def model_post_checks(command, state, updated, actions, focus=None):
         # A title can be part of a longer title. Never guess which match was meant.
         identified = post["id"] in refs if refs else (post["id"] == focus or named == {post["id"]})
         if not identified:
-            raise ValueError(tr("文章目标不明确，请用完整标题或 #编号 指定，同名时必须用编号",
-                                "Specify the post title or #ID. Duplicate titles require #ID."))
+            raise ValueError(tr("文章目标不明确，请用《完整标题》或 #编号 指定，同名时必须用编号",
+                                'Use the exact "post title" or #ID. Duplicate titles require #ID.'))
         if "body" in action:
             full_edits.add(post["id"])
 

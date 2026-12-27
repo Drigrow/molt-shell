@@ -167,6 +167,26 @@ class ModelEdits(SiteTest):
             agent.ask("Change #" + first["id"])
             self.assertEqual(self.state()["posts"], [dict(first, body="New"), second])
 
+    def test_title_fragments_do_not_authorize_a_different_post(self):
+        for title, wrong, right in (
+            ("Log", "Rename Login", 'Rename "Log"'),
+            ("夜航", "把《夜航日记》改名", "把《夜航》改名"),
+            ("A+B", "Rename A+B+C", 'Rename "A+B"'),
+        ):
+            agent.ask(f"draft {title}|First")
+            before = self.state()
+            post = before["posts"][0]
+            with (
+                self.subTest(title=title),
+                patch.dict(os.environ, MOLT_API="https://example.org/v1"),
+                self.plan_for(dict(op="post", id=post["id"], title="New")),
+            ):
+                with self.assertRaises(ValueError):
+                    agent.ask(wrong)
+                self.assertEqual(before, self.state())
+                agent.ask(right)
+                self.assertEqual(self.state()["posts"][0], dict(post, title="New"))
+
     def test_full_replacement_and_publication_wait_for_confirmation(self):
         agent.ask("draft Log|First\nSecond\nLast")
         before = self.state()
