@@ -91,3 +91,38 @@ class Providers(unittest.TestCase):
         with self.assertRaisesRegex(providers.SetupError, "another endpoint"):
             self.wizard(["6", "https://other.example/v1", "demo"], [])
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_qualified_selection_never_uses_a_different_profile_or_just_its_name(self):
+        self.config["profiles"]["alt"] = dict(
+            self.profile, models=["a", "vendor/m:free", "demo:a", "beta"]
+        )
+        providers.save(self.config)
+        original = self.path.read_bytes()
+        with patch.object(providers, "chat", return_value="OK") as chat:
+            for target in ("a", "alt", "demo:", "alt:e", "demo:beta", "unknown:a"):
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "unique"):
+                    providers.select(target)
+            chat.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), original)
+            self.assertEqual(providers.select("demo:a"), "demo:a")
+            self.assertEqual(providers.select("  vendor/m:free "), "alt:vendor/m:free")
+            self.assertEqual(providers.select("alt:BET"), "alt:beta")
+            self.assertEqual(chat.call_count, 3)
+
+    def test_env_is_live_without_saving_its_key_or_pinning_a_stale_id(self):
+        self.config["active"] = ["env", "old"]
+        self.path.write_text(json.dumps(self.config))
+        with patch.dict(os.environ, MOLT_API=self.url, MOLT_MODEL="now", MOLT_KEY="env-secret"):
+            self.assertEqual(providers.catalog()["active"], "env:now")
+            with patch.object(providers, "chat", return_value="OK") as chat:
+                providers.select("demo:a")
+                self.assertEqual(providers.select("env:now"), "env:now")
+                self.assertNotIn("env-secret", self.path.read_text())
+                os.environ["MOLT_MODEL"] = "next"
+                providers.complete("system", "test")
+                self.assertEqual(chat.call_args.args[1], "next")
+                self.assertEqual(chat.call_args.args[0]["key"], "env-secret")
+        self.assertEqual(providers.catalog()["active"], "local")
+        with patch.dict(os.environ, MOLT_API=self.url, MOLT_MODEL="now"):
+            providers.select("local")
+            self.assertEqual(providers.catalog()["active"], "local")

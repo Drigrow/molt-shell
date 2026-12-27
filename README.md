@@ -66,12 +66,12 @@ Run `./setup.sh` in a terminal and choose OpenAI, Claude, Gemini, Grok, OpenRout
 The admin command bar handles these commands locally, even if the current model is offline:
 
 - `models` shows the active model and cached IDs.
-- `switch to provider:model-id` selects a configured model. A unique partial name also works. A switch sends one short probe to the target. Failure keeps the old selection. Future requests and summaries use the new provider.
+- `switch to provider:model-id` selects a configured model. You can use just the ID or a unique part of it. If two profiles share an ID, specify the profile. Ambiguous names trigger no probe. A switch sends one short probe to the target. Failure keeps the old selection. Future requests and summaries use the new provider.
 - `switch to local` disables model calls. Jobs requiring summaries need a working model.
 
 Admin API: use HTTP Basic with `GET /models` to list IDs or `POST /models` with `X-Molt: 1` and JSON `{"model":"provider:model-id"}` to switch. Never send API keys through the bar. The wizard stores credentials in plaintext in `data/providers.json` (mode 0600, excluded from Git). Protect this file and back it up separately from the database. Profile changes are independent of site snapshots.
 
-**Manual configuration** remains available as the `env` profile. Wizard selections take precedence. Edit `.env` and restart. Use a provider that supports `/chat/completions`. The startup script sources this file in a POSIX shell. Use trusted values, quote them with single quotes, and keep the file out of Git.
+**Manual configuration** remains available as the `env` profile. Wizard selections take precedence. When `env` is selected, restarting picks up changes to `MOLT_MODEL`. Removing `MOLT_API` returns that profile to local mode. Use a provider that supports `/chat/completions`. The startup script sources `.env` in a POSIX shell. Use trusted values, quote them with single quotes, and keep the file out of Git.
 
 ```sh
 MOLT_API='https://your-provider.example/v1'

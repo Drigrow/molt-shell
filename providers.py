@@ -35,6 +35,9 @@ def load():
         data = json.loads(config_path().read_text(encoding="utf8"))
     except FileNotFoundError:
         data = {"profiles": {}, "active": None}
+    # Older versions pinned the env model ID even after .env changed.
+    if data["active"] and data["active"][0] == "env":
+        data["active"] = None
     if os.getenv("MOLT_API"):
         model = os.getenv("MOLT_MODEL", "")
         data["profiles"]["env"] = dict(
@@ -50,9 +53,12 @@ def save(data):
     path = config_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     profiles = {k: v for k, v in data["profiles"].items() if k != "env"}
+    active = data["active"]
+    if active and active[0] == "env":
+        active = None  # Follow .env on restart. An explicit [] still means local.
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as f:
         try:
-            json.dump(dict(profiles=profiles, active=data["active"]), f)
+            json.dump(dict(profiles=profiles, active=active), f)
             f.flush()
             os.replace(f.name, path)
         finally:
@@ -113,6 +119,8 @@ def discover(profile):
 def chat(profile, model, system, message):
     messages = [dict(role="system", content=system), dict(role="user", content=message)]
     result = request(profile, "/chat/completions", dict(model=model, messages=messages))
+    if result.get("error"):
+        raise ValueError("Model request failed")
     text = result["choices"][0]["message"]["content"]
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Empty model response")
@@ -134,21 +142,33 @@ def catalog(data=None):
                         for model in p["models"]])
 
 
+def resolve(profiles, target):
+    # IDs can contain colons themselves (e.g. vendor/model:free).
+    prefix, sep, suffix = target.partition(":")
+    if sep and prefix in profiles:
+        profiles = {prefix: profiles[prefix]}
+        target = suffix.strip()
+    choices = [(name, model) for name, p in profiles.items() for model in p["models"]]
+    matches = [pair for pair in choices if pair[1] == target]
+    if not matches:
+        matches = [pair for pair in choices if pair[1].casefold() == target.casefold()]
+    if not matches and target and ":" not in target:
+        matches = [pair for pair in choices if target.casefold() in pair[1].casefold()]
+    if not target or len(matches) != 1:
+        raise ValueError("Use models to find a unique provider:model ID.")
+    return matches[0]
+
+
 def select(target, data=None):
     if not isinstance(target, str) or not target.strip():
         raise ValueError("Model ID required")
+    target = target.strip()
     with LOCK:
         data = load() if data is None else data
         if target == "local":
             data["active"] = []
         else:
-            choices = catalog(data)["models"]
-            matches = [x for x in choices if target in (x, x.split(":", 1)[1])]
-            if not matches:
-                matches = [x for x in choices if target.casefold() in x.casefold()]
-            if not target.strip() or len(matches) != 1:
-                raise ValueError("Use models to find a unique provider:model ID.")
-            name, model = matches[0].split(":", 1)
+            name, model = resolve(data["profiles"], target)
             try:
                 chat(data["profiles"][name], model, "Reply only OK.", "Test")
             except Exception as exc:
