@@ -27,7 +27,7 @@ Setup creates two passwords in `.env` and preserves the file on subsequent runs.
 
 The interface follows your browser's preferred language. Chinese locales get Chinese, all others get English. Append `?lang=en` or `?lang=zh` to any page to override it for that visit. Posts, job names, and custom prompts stay as written.
 
-Press **⌘ K** or **Ctrl K** to focus the bar and **Esc** to dismiss a reply. Stop the server with **Ctrl C**.
+Press **⌘ K** or **Ctrl K** to focus the bar. Paste a multiline draft or use **Shift+Enter** for a line break. **Enter** sends the command. **Esc** dismisses the reply. Stop the server with **Ctrl C**.
 
 ## Local commands
 
@@ -57,11 +57,34 @@ Deletion, script activation and automatic publishing require confirmation. So do
 
 **Undo** restores the state before the last agent change, including reverting subsequent scheduler updates. It pauses every job. Use recovery for older snapshots.
 
-### Edit one paragraph
+### Keep editing the same post
 
-Use `paragraph Log|2|New text` for a literal replacement. With a model connected, try `revise Log|2|Make it more concise`. Only the selected paragraph and your instruction go into this model request. It cannot rename, publish or run other actions. The first nonblank line is paragraph 1. Blank lines and the rest of the post stay intact.
+Paste this as one command, including the line breaks.
 
-Use an exact title or `#ID`. Duplicate titles need an ID. Structured draft, edit, paragraph, rename and publish commands stay local even with a model connected. `publish Log` publishes the existing post. Use `post Log|Body` to create a new public post.
+```text
+draft Crossing|The ferry left at dawn.
+
+Rain fell all morning.
+
+We arrived at noon.
+```
+
+The edited card now shows `@` in this admin tab. Send the following commands one at a time.
+
+```text
+paragraph @|2|The rain stopped at ten.
+rename @|Morning crossing
+publish @
+undo
+```
+
+The first and last paragraphs stay intact. Undo returns the renamed post to drafts. The tab keeps only the changed post's ID and site revision. A reload, another site change (including a job update), or a successful command that doesn't change exactly one post clears the reference. Use the title or the `#ID` on the admin card to resume.
+
+With a model connected, substitute `revise @|2|Make it more concise` for the first edit. Only the selected paragraph and your instruction go into this model request. It cannot rename, publish or run other actions. Each nonblank line counts as one paragraph, starting at 1. Blank lines and the rest of the post stay intact.
+
+Structured draft, edit, paragraph, rename and publish commands stay local even with a model connected. `publish Log` publishes the existing post. Use `post Log|Body` to create a new public post. With duplicate titles, use `#ID` or the marked `@` target.
+
+Start a free-form command with `@` and a space, for example `@ Rename this post to Morning crossing`, to restrict the model to the marked article. It receives only your command and that post's metadata. To edit the site and posts together, omit the prefix.
 
 For free-form edits, name a single post or give each target's `#ID`. The model gets paragraph counts. For example, ask “Move the bar to the left and replace paragraph 2 of Log with ‘The ferry arrived at noon.’” An invalid action cancels the entire batch, including layout changes.
 

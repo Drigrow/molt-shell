@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from agent import ask, summarize
+from agent import submit, summarize
 from jobs import SCRIPT_WARNING, cron, execute
 from store import SnapshotExpired, connection, read, recover, save
 
@@ -305,25 +305,24 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, KeyError, RecursionError):
                 return self.send('{"error":"Model ID required"}', "application/json", 400)
             return self.send(json.dumps(dict(active=active)), "application/json")
-        error = False
         lang = self.language()
         try:
             payload = json.loads(raw)
             lang = payload.get("lang", lang)
-            reply = ask(payload["command"], lang)
+            result = submit(payload["command"], lang, payload.get("focus"))
             WAKE.set()
         except providers.ModelError as exc:
-            error = True
             reply = ("Failed: " + str(exc) if lang == "en" else "未完成 · " + exc.zh)[:500]
         except Exception as e:
-            error = True
             reply = "未完成 · " + (
                 str(e)[:100] if type(e) == ValueError else type(e).__name__
             )
             if lang == "en":
                 detail = str(e) if type(e) == ValueError and str(e).isascii() else "Check the command, values and configuration."
                 reply = "Failed: " + detail[:120]
-        self.send(json.dumps(dict(reply=reply, error=error)), "application/json")
+        else:
+            return self.send(json.dumps(dict(result, error=False)), "application/json")
+        self.send(json.dumps(dict(reply=reply, error=True)), "application/json")
 
 
 if __name__ == "__main__":

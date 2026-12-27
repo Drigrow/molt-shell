@@ -1,7 +1,7 @@
 const $ = (s) => document.querySelector(s);
 const admin = location.pathname === "/";
 const form = $("form"),
-  input = $("input"),
+  input = $("textarea"),
   out = $("output");
 const override = new URLSearchParams(location.search).get("lang");
 const en = override === "en" || (override !== "zh" && !/^zh/i.test(navigator.language));
@@ -13,6 +13,7 @@ $("#live").textContent = tr("连接中", "Connecting");
 input.setAttribute("aria-label", tr("给 molt 的指令", "Command for molt"));
 $("button").setAttribute("aria-label", tr("发送指令", "Send command"));
 let version = -1,
+  postFocus = null,
   busy = false,
   loading = null;
 const day = new Intl.DateTimeFormat(locale, {
@@ -122,7 +123,7 @@ function render(s) {
       add(card, "p", body);
     }
   }
-  // Only show a targeting reference where a name could be ambiguous.
+  // Show post references to the owner, plus job IDs for ambiguous names.
   const counts = new Map();
   if (admin) {
     for (const item of [...s.posts, ...s.jobs]) {
@@ -141,7 +142,7 @@ function render(s) {
       "span",
       (p.pinned ? tr("置顶 · ", "Pinned · ") : "") +
         (p.published ? tr("公开", "Public") : tr("草稿", "Draft")) +
-        ref(p.title, p.id),
+        (admin ? (postFocus?.id === p.id ? "  @" : "") + "  #" + p.id : ""),
     );
     add(meta, "time", new Date(p.stamp * 1000).toLocaleString(locale));
     add(card, "h2", p.title);
@@ -178,6 +179,7 @@ async function sync(force = false) {
     const data = await res.json();
     if (request !== loading) return;
     if (admin) {
+      if (postFocus?.rev !== data.rev) postFocus = null;
       const mode = $("#mode");
       mode.textContent = data.modelError
         ? tr("本地 · 配置异常", "Local · Check setup")
@@ -186,9 +188,11 @@ async function sync(force = false) {
         ? tr("请备份并修复 providers.json。", data.modelError)
         : data.model || "";
     }
-    if (data.rev !== version || (admin && data.model !== form.currentModel)) {
+    if (data.rev !== version || (admin && (data.model !== form.currentModel || postFocus?.id !== form.currentPost))) {
       form.currentModel = data.model;
+      form.currentPost = postFocus?.id;
       render(data);
+      if (admin) resizeComposer();
       version = data.rev;
     }
     $("#live").textContent = tr("已连接", "Connected");
@@ -213,10 +217,14 @@ form.onsubmit = async (e) => {
     const res = await fetch("/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Molt": "1" },
-      body: JSON.stringify({ command: input.value, lang: locale }),
+      body: JSON.stringify({ command: input.value, lang: locale, focus: postFocus }),
     });
-    const { reply, error } = await res.json();
-    if (!error && !reply.startsWith("未完成")) input.value = "";
+    const { reply, error, focus } = await res.json();
+    if (!error && !reply.startsWith("未完成")) {
+      postFocus = focus || null;
+      input.value = "";
+      resizeComposer();
+    }
     await sync(true);
     say(reply);
   } catch {
@@ -227,7 +235,17 @@ form.onsubmit = async (e) => {
     input.focus();
   }
 };
+function resizeComposer() {
+  input.style.height = "auto";
+  if (input.value) input.style.height = input.scrollHeight + "px";
+}
+input.onkeydown = (e) => {
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  if (!e.repeat && !busy) form.requestSubmit();
+};
 input.oninput = () => {
+  resizeComposer();
   if (!/两分钟内输入「确认 |confirm [0-9a-f]{6}/.test(out.textContent)) out.hidden = true;
 };
 document.onkeydown = (e) => {

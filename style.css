@@ -148,7 +148,7 @@ output {
   font-size: 24px;
   margin-left: 10px;
 }
-input,
+textarea,
 button {
   font: inherit;
   color: inherit;
@@ -156,12 +156,18 @@ button {
   border: none;
   background: none;
 }
-input {
+textarea {
   flex: 1;
   min-width: 0;
   font-size: var(--barSize);
+  line-height: 1.5;
+  min-height: 1.5em;
+  max-height: min(9em, 22dvh);
+  padding: 0;
+  margin: 0;
+  resize: none;
 }
-input::placeholder {
+textarea::placeholder {
   opacity: 0.76;
   color: inherit;
 }

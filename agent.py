@@ -70,13 +70,13 @@ Return only a JSON object {"text":"replacement paragraph"} with one nonempty lin
 
 def paragraphs(body):
     """Nonblank lines, with offsets into the untouched source (including CRLF)."""
-    return [m for m in re.finditer(r"[^\r\n]+", body) if m[0].strip()]
+    return [m for m in re.finditer(r"[^\r\n\u2028\u2029]+", body) if m[0].strip()]
 
 
 def paragraph_at(body, index):
     lines = paragraphs(body)
     if type(index) is not int or not 1 <= index <= len(lines):
-        raise ValueError(tr(f"段号无效，正文共 {len(lines)} 段", f"Invalid paragraph. Post has {len(lines)}."))
+        raise ValueError(tr(f"段号无效，正文共 {len(lines)} 段", f"Invalid paragraph. This post has {len(lines)}."))
     return lines[index - 1]
 
 
@@ -119,6 +119,13 @@ def local_alias(command):
     return command
 
 
+def focused_id(state):
+    if not state.get("focus"):
+        raise ValueError(tr("没有有效的 @ 目标，请指定文章标题或 #编号",
+                            "No current post for @. Specify a title or #ID."))
+    return state["focus"]
+
+
 def plan(command, state):
     if command in ("恢复默认界面", "重置界面"):
         return {"reply": tr("已恢复默认界面", "Layout restored."), "actions": [{"op": "reset"}]}
@@ -130,26 +137,37 @@ def plan(command, state):
         or (head in POST_EDITS + ("草稿",) and "|" in rest)
     ):
         return local(canonical, state)
+    focus = focused_id(state) if head == "@" else None
     if providers.load()["active"]:
-        context = dict(
-            server_time=time.strftime("%Y-%m-%d %H:%M:%S %Z %z"),
-            theme=state["theme"],
-            jobs=state["jobs"],
-            scripts=list(SCRIPTS),
-            search_available=search_enabled(),
-            posts=[
-                dict(id=p["id"], title=p["title"], stamp=p["stamp"], job=p.get("job"),
-                     published=p["published"], pinned=p["pinned"], paragraphs=len(paragraphs(p["body"])))
-                for p in state["posts"]
-            ],
-        )
+        posts = [
+            dict(id=p["id"], title=p["title"], stamp=p["stamp"], job=p.get("job"),
+                 published=p["published"], pinned=p["pinned"], paragraphs=len(paragraphs(p["body"])))
+            for p in state["posts"] if not focus or p["id"] == focus
+        ]
+        prompt = PROMPT
+        if focus:
+            context = dict(posts=posts)
+            prompt += "\n@ 指当前唯一的文章。只允许返回带该 id 的 post 动作。"
+        else:
+            context = dict(
+                server_time=time.strftime("%Y-%m-%d %H:%M:%S %Z %z"),
+                theme=state["theme"],
+                jobs=state["jobs"],
+                scripts=list(SCRIPTS),
+                search_available=search_enabled(),
+                posts=posts,
+            )
         result = model_json(
-            PROMPT.replace("中文回答", "用英语回答") if EN.get() else PROMPT,
+            prompt.replace("中文回答", "用英语回答") if EN.get() else prompt,
             dict(context=context, command=command),
         )
-        if isinstance(result, dict):
-            result["from_model"] = True
-        return result
+        if not isinstance(result, dict):
+            raise ValueError(tr("模型返回格式错误", "Invalid model reply."))
+        # Only the server decides whether this is a model plan and what it may target.
+        return dict(reply=result.get("reply"), actions=result.get("actions"), from_model=True, target=focus)
+    if focus:
+        raise ValueError(tr("自由指令需要模型，请用「改段 @|2|新文字」等本地指令",
+                            "Free-form edits need a model. Try paragraph @|2|New text."))
     return local(canonical, state)
 
 
@@ -167,13 +185,15 @@ def local(c, state):
         else:
             name = rest
         name = name.strip()
+        if name == "@" and head in post_ops:
+            name = "#" + focused_id(state)
         items = []
         if head not in job_ops:
             items.extend(state["posts"])
         if head not in post_ops:
             items.extend(state["jobs"])
         matches = [x for x in items if "#" + x["id"] == name]
-        if not matches:
+        if not matches and not re.fullmatch(r"#[0-9a-f]{10}", name):
             matches = [x for x in items if x.get("title", x.get("name")) == name]
         if not matches:
             raise ValueError(tr("未找到对应名称或编号", "No matching name or ID."))
@@ -186,11 +206,17 @@ def local(c, state):
         elif head in ("置顶", "取消置顶"):
             action.update(pinned=head == "置顶")
         elif head == "改稿":
+            if not value.strip():
+                raise ValueError(tr("新正文不能为空", "The replacement body cannot be empty."))
             action.update(body=value)
         elif head == "改标题":
             action.update(title=value.strip())
         elif head in ("改段", "润色"):
             action = paragraph_edit(item, value, head == "润色")
+            index = action["paragraph"]
+            verb = tr("已润色", "Revised") if head == "润色" else tr("已替换", "Replaced")
+            reply = tr(f"{verb}第 {index} 段", f"{verb} paragraph {index}.")
+            return dict(reply=reply, actions=[action])
         elif head == "改周期":
             action.update(schedule=int(value) if value.isdigit() else value)
         elif head in ("下架", "公开"):
@@ -369,7 +395,7 @@ def apply(state, actions):
             body = existing["body"]
             line = paragraph_at(body, a["paragraph"])
             text = string(a["text"], 8000)
-            if not text.strip() or "\r" in text or "\n" in text:
+            if not text.strip() or text.splitlines() != [text]:
                 raise ValueError(tr("新段落必须是非空的单行文字", "Supply a single nonempty line."))
             a = dict(op="post", id=existing["id"], body=body[:line.start()] + text + body[line.end():])
         if not existing:
@@ -469,7 +495,7 @@ def apply(state, actions):
     return s, confirm
 
 
-def model_post_checks(command, state, updated, actions):
+def model_post_checks(command, state, updated, actions, focus=None):
     """Check targets against the original snapshot and exposure against the final one."""
     old = {p["id"]: p for p in state["posts"]}
     refs = set(re.findall(r"#([0-9a-f]{10})(?![a-zA-Z0-9_])", command))
@@ -477,6 +503,8 @@ def model_post_checks(command, state, updated, actions):
     named = {p["id"] for p in old.values() if p["title"] in command}
     full_edits = set()
     for action in actions:
+        if focus and (action["op"] != "post" or action.get("id") != focus):
+            raise ValueError(tr("@ 指令只能编辑当前文章", "An @ request may edit only the current post."))
         if action["op"] not in ("post", "delete"):
             continue
         if "id" not in action:
@@ -489,7 +517,7 @@ def model_post_checks(command, state, updated, actions):
         if not post:
             continue  # Job deletion
         # A title can be part of a longer title. Never guess which match was meant.
-        identified = post["id"] in refs if refs else named == {post["id"]}
+        identified = post["id"] in refs if refs else (post["id"] == focus or named == {post["id"]})
         if not identified:
             raise ValueError(tr("文章目标不明确，请用完整标题或 #编号 指定，同名时必须用编号",
                                 "Specify the post title or #ID. Duplicate titles require #ID."))
@@ -516,18 +544,34 @@ pending = {}
 
 
 def ask(c, lang="zh"):
+    return submit(c, lang)["reply"]
+
+
+def submit(c, lang="zh", focus=None):
     token = EN.set(lang == "en")
     try:
-        return _ask(c)
+        return _submit(c, focus)
     finally:
         EN.reset(token)
 
 
-def _ask(c):
+def commit_edit(db, before, after, reply):
+    rev = save(db, after, "Agent")
+    result = dict(reply=reply)
+    old = {p["id"]: p for p in before["posts"]}
+    new = {p["id"]: p for p in after["posts"]}
+    changed = [k for k in old.keys() | new.keys() if old.get(k) != new.get(k)]
+    if len(changed) == 1 and changed[0] in new:
+        # Return only a revision-bound pointer to this tab, never store a conversation.
+        result["focus"] = dict(id=changed[0], rev=rev)
+    return result
+
+
+def _submit(c, focus):
     c = string(c, 4000).strip()
     result = providers.command(c, EN.get())
     if result is not None:
-        return result
+        return dict(reply=result)
     c = {"reset": "恢复默认界面", "undo": "撤销"}.get(c.lower(), c)
     if c.lower().startswith("confirm "):
         c = "确认 " + c[8:].strip()
@@ -538,12 +582,12 @@ def _ask(c):
                 "SELECT id FROM history WHERE reason='Agent' ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if not row:
-                return tr("暂无操作", "Nothing to undo.")
+                return dict(reply=tr("暂无操作", "Nothing to undo."))
             last = db.execute(
                 "SELECT reason FROM history WHERE reason!='调度' ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if last[0] != "Agent":
-                return tr("请通过 /shell 选择历史版本", "Choose a snapshot at /shell.")
+                return dict(reply=tr("请通过 /shell 选择历史版本", "Choose a snapshot at /shell."))
             before = (
                 read(db, row[0] - 1)[1]
                 if row[0] > 1
@@ -551,24 +595,31 @@ def _ask(c):
             )
             pause_all(before)
             save(db, before, "撤销")
-            return tr("已回滚上一次指令及之后的更新，任务已暂停", "Last change undone. All jobs paused.")
+            return dict(reply=tr("已回滚上一次指令及之后的更新，任务已暂停", "Last change undone. All jobs paused."))
         if c.startswith("确认 "):
             token = c.split(" ", 1)[1]
             expires, old, actions = pending.pop(token, (0, -1, []))
             if expires < time.time() or rev != old:
                 raise ValueError(tr("确认已过期或数据已更新，请重新发出指令", "Confirmation expired or state changed. Repeat the command."))
             new, _ = apply(state, actions)
-            save(db, new, "Agent")
-            return tr("已确认并执行", "Confirmed and applied.")
-    result = plan(c, state)
+            return commit_edit(db, state, new, tr("已确认并执行", "Confirmed and applied."))
+    current = None
+    if (
+        isinstance(focus, dict)
+        and type(focus.get("rev")) is int
+        and focus["rev"] == rev
+        and any(p["id"] == focus.get("id") for p in state["posts"])
+    ):
+        current = focus["id"]
+    result = plan(c, dict(state, focus=current))
     if not isinstance(result, dict) or not isinstance(result.get("actions"), list):
         raise ValueError("缺少有效的动作列表")
     reply = string(result.get("reply"), 1500)
     if not result["actions"]:
-        return reply
+        return dict(reply=reply)
     new, checks = apply(state, result["actions"])
     if result.get("from_model"):
-        checks.extend(model_post_checks(c, state, new, result["actions"]))
+        checks.extend(model_post_checks(c, state, new, result["actions"], result["target"]))
     with connection() as db:
         if read(db)[0] != rev:
             raise ValueError(tr("数据已更新，请重试", "State changed. Please retry."))
@@ -580,9 +631,6 @@ def _ask(c):
             if count > 1:
                 checks.insert(0, tr(f"共 {count} 个动作", f"{count} actions in this batch"))
             if EN.get():
-                return ". ".join(checks) + f'. Type "confirm {token}" within 2 minutes to apply all actions.'
-            return (
-                "；".join(checks) + "。两分钟内输入「确认 " + token + "」执行整组操作"
-            )
-        save(db, new, "Agent")
-    return reply
+                return dict(reply=". ".join(checks) + f'. Type "confirm {token}" within 2 minutes to apply all actions.')
+            return dict(reply="；".join(checks) + "。两分钟内输入「确认 " + token + "」执行整组操作")
+        return commit_edit(db, state, new, reply)

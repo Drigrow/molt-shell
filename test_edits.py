@@ -1,5 +1,7 @@
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import agent
@@ -43,7 +45,7 @@ class PostEdits(SiteTest):
         ):
             for command in (
                 "改段 日报|1|不应写入", "revise 日报|1|Shorten", "改标题 日报|新标题",
-                "发布 日报", "publish missing", f"润色 {ref}|4|越界",
+                "发布 日报", "publish missing", f"润色 {ref}|4|越界", f"edit {ref}| ",
             ):
                 with self.subTest(command=command), self.assertRaises(ValueError):
                     agent.ask(command)
@@ -61,7 +63,7 @@ class PostEdits(SiteTest):
         edit = dict(op="post", id=before["posts"][0]["id"], paragraph=2, text="Edited")
         for patch_data in (
             dict(paragraph=True), dict(paragraph=0), dict(paragraph=3),
-            dict(text="\t"), dict(text=None), dict(text="a\rb"), dict(text="a\nb"),
+            dict(text="\t"), dict(text=None), dict(text="a\rb"), dict(text="a\nb"), dict(text="a\u2028b"),
             dict(text="x" * 8000), dict(body="oops"), dict(published=True), dict(id=None),
         ):
             result = dict(reply="ok", actions=[
@@ -208,3 +210,114 @@ class ModelEdits(SiteTest):
                         agent.ask("调整 Log 内容")
                 self.assertFalse(agent.pending)
                 self.assertEqual(self.state(), before)
+
+
+class EditingFlow(SiteTest):
+    def test_http_draft_revise_rename_publish_and_undo(self):
+        requests = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                data = json.loads(payload["messages"][-1]["content"])
+                requests.append(data)
+                if "paragraph" in data:
+                    result = dict(text="雨停了。")
+                else:
+                    post = data["context"]["posts"][0]
+                    result = dict(reply="改好了", actions=[dict(op="post", id=post["id"], title="归航")])
+                content = json.dumps(result)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(dict(choices=[dict(message=dict(content=content))])).encode())
+
+        model = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        threading.Thread(target=model.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+        http = self.start_web()
+
+        def send(command, focus=None):
+            status, body = http("/ask", "admin", json.dumps(dict(command=command, focus=focus)),
+                                **{"X-Molt": "1"})
+            self.assertEqual(status, 200)
+            response = json.loads(body)
+            self.assertFalse(response["error"], response["reply"])
+            return response.get("focus")
+
+        def feed():
+            data = json.loads(http("/feed")[1])
+            self.assertNotIn("focus", data)
+            self.assertNotIn("未公开", str(data))
+            return data["posts"]
+
+        with patch.dict(os.environ, no_proxy="127.0.0.1", MOLT_MODEL="mock", MOLT_KEY="",
+                        MOLT_API=f"http://127.0.0.1:{model.server_port}/v1"):
+            send("draft 私人日记|未公开")
+            draft = send("草稿 夜航|靠岸。\n\n雨现在终于停了。\n\n天亮了。")
+            self.assertEqual(feed(), [])
+            rev = send("润色 @|2|删掉赘词", draft)
+            self.assertEqual(feed(), [])
+            self.assertEqual(requests, [dict(paragraph="雨现在终于停了。", instruction="删掉赘词")])
+            rename = send("@ 把标题改为归航", rev)
+            self.assertEqual(feed(), [])
+            self.assertEqual(list(requests[1]["context"]), ["posts"])
+            metadata, = requests[1]["context"]["posts"]
+            self.assertNotIn("body", metadata)
+            self.assertEqual(metadata["title"], "夜航")
+            self.assertEqual(metadata["paragraphs"], 3)
+            self.assertEqual(metadata["id"], draft["id"])
+            published = send("publish @", rename)
+            post, = feed()
+            for step in (draft, rev, rename, published):
+                self.assertEqual(step["id"], post["id"])
+            self.assertEqual(post["title"], "归航")
+            self.assertEqual(post["body"], "靠岸。\n\n雨停了。\n\n天亮了。")
+            self.assertIsNone(send("撤销", published))
+            self.assertEqual(feed(), [])
+            self.assertNotIn("focus", json.loads(http("/state", "admin")[1]))
+            self.assertEqual(self.state()["posts"][0]["body"], post["body"])
+            self.assertEqual(len(requests), 2)
+
+    def test_focus_does_not_transfer_between_tabs_or_survive_a_state_change(self):
+        original = agent.submit("draft Log|One")["focus"]
+        with self.assertRaisesRegex(ValueError, "@"):
+            agent.submit("publish @")
+        newer = agent.submit("draft Log|Two")["focus"]
+        with patch.dict(os.environ, MOLT_API="https://example.org/v1"), patch.object(agent, "complete") as model:
+            for bad in (None, original, dict(newer, id="gone"), "bad", {"rev": True}):
+                for cmd in ("publish @", "@ change the title", "revise @|1|Fix"):
+                    with self.assertRaisesRegex(ValueError, "@"):
+                        agent.submit(cmd, focus=bad)
+            model.assert_not_called()
+            agent.submit("改段 @|1|Edited", focus=newer)
+        self.assertEqual([p["body"] for p in self.state()["posts"]], ["Edited", "One"])
+        self.assertFalse(any(p["published"] for p in self.state()["posts"]))
+
+    def test_missing_reference_cannot_fall_back_to_a_matching_title(self):
+        agent.ask("draft #0123abcdef|Not that post")
+        agent.ask("draft @|Not the current post")
+        before = self.state()
+        for command in ("publish #0123abcdef", "publish @"):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                agent.ask(command)
+        self.assertEqual(self.state(), before)
+
+    def test_focused_model_cannot_change_other_posts_or_layout(self):
+        other = agent.submit("draft Left|A")["focus"]
+        current = agent.submit("draft Right|B")["focus"]
+        before = self.state()
+        with patch.dict(os.environ, MOLT_API="https://example.org/v1"):
+            for extra in (
+                dict(op="post", id=other["id"], title="Unexpected"),
+                dict(op="post", title="Unexpected", body="New"),
+                dict(op="theme", set=dict(x=3)),
+                dict(op="delete", id=current["id"]),
+            ):
+                actions = [dict(op="post", id=current["id"], title="New title"), extra]
+                response = json.dumps(dict(reply="ok", actions=actions))
+                with patch.object(agent, "complete", return_value=response):
+                    with self.assertRaisesRegex(ValueError, "@"):
+                        agent.submit("@ rename it", focus=current)
+                self.assertEqual(self.state(), before)
+                self.assertFalse(agent.pending)

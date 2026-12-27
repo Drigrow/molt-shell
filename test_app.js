@@ -56,7 +56,7 @@ async function mount(fetch, pathname = "/", search = "") {
   });
   await new Promise(setImmediate);
   async function submit(command) {
-    nodes.input.value = command;
+    nodes.textarea.value = command;
     await nodes.form.onsubmit({ preventDefault() {} });
   }
   return { nodes, style, submit, poll, document };
@@ -82,7 +82,7 @@ test("an old poll cannot mask the Agent's new layout", async () => {
   await pending;
   assert.equal(style["--y"], "0%");
   assert.equal(nodes.output.textContent, "完成");
-  assert.equal(nodes.input.readOnly, false);
+  assert.equal(nodes.textarea.readOnly, false);
 });
 
 test("ambiguous records show references and a rejected command stays editable", async () => {
@@ -96,8 +96,8 @@ test("ambiguous records show references and a rejected command stays editable", 
   assert.match(text(nodes["#posts"]), /#a1/);
   assert.match(text(nodes["#tasks"]), /#b2/);
   await submit("删除 日报");
-  assert.equal(nodes.input.value, "删除 日报");
-  assert.equal(nodes.input.readOnly, false);
+  assert.equal(nodes.textarea.value, "删除 日报");
+  assert.equal(nodes.textarea.readOnly, false);
 });
 
 test("keep the code visible while typing a confirmation, allow Escape", async () => {
@@ -106,8 +106,8 @@ test("keep the code visible while typing a confirmation, allow Escape", async ()
     response(path === "/ask" ? { reply } : state(0)),
   );
   await submit("删除任务 示例");
-  nodes.input.value = "确认 ";
-  nodes.input.oninput();
+  nodes.textarea.value = "确认 ";
+  nodes.textarea.oninput();
   assert.equal(nodes.output.hidden, false);
   assert.equal(nodes.output.textContent, reply);
   document.onkeydown({ key: "Escape" });
@@ -118,11 +118,18 @@ test("public board fetches only the feed and never displays the composer", async
   const paths = [];
   const { nodes, style } = await mount((path) => {
     paths.push(path);
-    return response({ ...state(1), theme: { name: "公开", font: "sans" } });
+    return response({
+      ...state(1),
+      theme: { name: "公开", font: "sans" },
+      posts: [{ id: "a1", title: "日志", body: "正文", stamp: 10, published: true }],
+    });
   }, "/board");
   assert.deepEqual(paths, ["/feed"]);
   assert.equal(nodes.form.hidden, true);
   assert.equal(nodes["#brand"].textContent, "公开");
+  const card = nodes["#posts"].children[0].children;
+  assert.equal(card[0].children[0].textContent, "公开");
+  assert.equal(card[2].textContent, "正文");
   assert.equal(style["--width"], undefined);
 });
 
@@ -133,7 +140,7 @@ test("English override localizes the composer without translating posts", async 
   const { nodes, document } = await mount(() => response(data), "/", "?lang=en");
   assert.equal(document.documentElement.lang, "en");
   assert.equal(nodes["#heading"].textContent, "Feed");
-  assert.match(nodes.input.placeholder, /change/);
+  assert.match(nodes.textarea.placeholder, /change/);
   assert.equal(nodes["#posts"].children[0].children[2].textContent, "正文");
 });
 
@@ -157,4 +164,52 @@ test("model changes and configuration recovery update the bar without a site edi
   await poll();
   assert.equal(mode.textContent, "本地模式");
   assert.equal(mode.title, "local");
+});
+
+test("Shift+Enter and IME composition keep the multiline draft intact", async () => {
+  const { nodes } = await mount(() => response(state(0)));
+  const area = nodes.textarea;
+  let submits = 0;
+  nodes.form.requestSubmit = () => submits++;
+  for (const skip of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+    area.onkeydown({ key: "Enter", ...skip, preventDefault: assert.fail });
+  }
+  assert.equal(submits, 0);
+  area.value = "draft Flight|One\n\nTwo";
+  area.scrollHeight = 86;
+  area.oninput();
+  assert.equal(area.style.height, "86px");
+  let prevented = false;
+  area.onkeydown({ key: "Enter", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(submits, 1);
+});
+
+test("only this tab carries @ across edits of the same revision", async () => {
+  const sent = [];
+  let rev = 0;
+  const { nodes, submit, poll } = await mount((path, options) => {
+    if (path === "/ask") {
+      sent.push(JSON.parse(options.body));
+      if (rev === 3) return response({ reply: "Expired", error: true });
+      return response({ reply: "Done", focus: { id: "one", rev: ++rev } });
+    }
+    const data = state(rev);
+    data.posts.push({ id: "one", title: "Flight", body: "Text", stamp: 1 });
+    return response(data);
+  });
+  const label = () => nodes["#posts"].children[0].children[0].children[0].textContent;
+  await submit("draft Flight|One\n\nTwo");
+  assert.equal(sent[0].command, "draft Flight|One\n\nTwo");
+  assert.equal(sent[0].focus, null);
+  assert.match(label(), /@ +#one/);
+  assert.equal(nodes.textarea.style.height, "auto");
+  await submit("revise @|2|Shorten");
+  assert.deepEqual(sent[1].focus, { id: "one", rev: 1 });
+  rev = 3;
+  await poll();
+  assert.doesNotMatch(label(), /@/);
+  await submit("publish @");
+  assert.equal(sent[2].focus, null);
+  assert.equal(nodes.textarea.value, "publish @");
 });

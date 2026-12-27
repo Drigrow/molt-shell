@@ -69,10 +69,10 @@ def read(db, version=None):
 
 
 def save(db, state, reason):
-    db.execute(
+    rev = db.execute(
         "INSERT INTO history(stamp,reason,body) VALUES (?,?,?)",
         (int(time.time()), reason, json.dumps(state, ensure_ascii=False)),
-    )
+    ).lastrowid
     # Only retain the latest tick between two owner actions.
     if reason == "调度":
         db.execute(
@@ -81,6 +81,7 @@ def save(db, state, reason):
     db.execute(
         "DELETE FROM history WHERE id IN (SELECT id FROM history ORDER BY id DESC LIMIT -1 OFFSET 50)"
     )
+    return rev
 
 
 def pause_all(state):
